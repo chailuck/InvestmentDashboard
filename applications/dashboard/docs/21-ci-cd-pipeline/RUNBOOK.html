@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CI/CD Pipeline (Jenkins) — Operations Runbook — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 960px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .25rem }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.6 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.callout { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .75rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn { border-color: #d29922; background: rgba(58,46,10,.12) }
+.callout.tip { border-color: #3fb950; background: rgba(26,58,42,.12) }
+.callout.danger { border-color: #f85149; background: rgba(58,15,15,.15) }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>Runbook: CI/CD Pipeline (Jenkins)</h1>
+
+<p><strong>Version:</strong> 1.0 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-09-27 &nbsp;·&nbsp;
+<strong>Owner:</strong> DevOps / Platform &nbsp;·&nbsp;
+<strong>Estimated duration:</strong> Jenkins stack up/down &lt; 1 min; a full pipeline run
+(when it reaches Deploy) ~5&ndash;10 min, plus however long a human takes to click the
+migration approval gate.</p>
+
+<p>Operational procedures for the Jenkins-based CI/CD pipeline that builds, tests, backs up,
+migrates, deploys, and smoke-tests InvestmentDashboard: starting/stopping the Jenkins
+container, first-time setup, triggering a build, what each pipeline stage does, how the
+migration approval gate works, and how to recover the Jenkins container itself. Design
+rationale (why Jenkins + DooD, the canonical-path mount, the manual migration gate) is in
+<a href="ADR-001-jenkins-cicd-pipeline.html">ADR-001</a>. The pipeline definition itself is
+<code>Jenkinsfile</code> at the repository root — read it directly for the authoritative,
+current stage behavior; this runbook summarizes it.</p>
+
+<div class="callout danger">
+<strong>Read §9 (Known Limitations / Open Items) before you run this for real.</strong> This
+pipeline has passed Engineering, Security, and Quality (conditional) review, but the real
+<code>InvestmentDashboard-CI</code> job has <strong>never been triggered end-to-end</strong>,
+and the app currently has 48 pre-existing backend test failures that will almost certainly
+fail Stage 3 on your first real run. This is not a hypothetical caveat — it is the expected
+outcome of the next build.
+</div>
+
+<h2>1. Preconditions</h2>
+<ul>
+  <li>Docker Desktop is running on the host, with the WSL2 backend (the canonical-path mount
+  this pipeline depends on — see <a href="ADR-001-jenkins-cicd-pipeline.html">ADR-001</a> —
+  is WSL2-specific).</li>
+  <li>The live app stack is up and healthy: from <code>applications/dashboard</code>,
+  <code>docker compose ps</code> shows <code>inv_postgres</code>, <code>inv_redis</code>,
+  <code>inv_backend</code>, <code>inv_tracking_backend</code>, <code>inv_frontend</code> as
+  <em>Up (healthy)</em>. The pipeline's test, backup, migration, deploy, and smoke-test
+  stages all target these already-running containers by name — it does not start them.</li>
+  <li>You have a shell at the repository root,
+  <code>D:\Documents\Pop\AI Agents\InvestmentDashboard</code>.</li>
+  <li>For a real (non-scratch) build: you understand and accept §9 before you click Build.</li>
+</ul>
+
+<h2>2. Starting / stopping the Jenkins container</h2>
+<p>The Jenkins stack (<code>ci/docker-compose.jenkins.yml</code>) is a separate Compose
+project (<code>jenkins-ci</code>) from the app stack (<code>dashboard</code>) — starting or
+stopping it never touches <code>inv_postgres</code>, <code>inv_backend</code>, etc.</p>
+<pre><code>cd "D:\Documents\Pop\AI Agents\InvestmentDashboard"
+
+# Start (or resume) Jenkins
+docker compose -f ci/docker-compose.jenkins.yml up -d
+
+# Stop (jenkins_home volume — jobs/plugins/credentials — is preserved)
+docker compose -f ci/docker-compose.jenkins.yml down</code></pre>
+<h4>Verify it's up</h4>
+<pre><code>docker ps --filter "name=jenkins-ci" --format "table {{.Names}}\t{{.Status}}\t{{.Ports}}"
+# Expected: jenkins-ci   Up ...   127.0.0.1:8080-&gt;8080/tcp</code></pre>
+<div class="callout warn">The UI is published as <code>127.0.0.1:8080</code>, not
+<code>0.0.0.0:8080</code> — deliberately localhost-only (see
+<code>ci/docker-compose.jenkins.yml</code> comment). It is not reachable from another machine
+on the network. Do not change this without a security review.</div>
+
+<h2>3. Reaching the UI</h2>
+<p>Open <code>http://127.0.0.1:8080</code> in a browser on this machine.</p>
+
+<h3>3.1 If Jenkins has already been set up (the common case)</h3>
+<div class="callout">
+As of this delivery, Jenkins has already been taken through first-time setup once, by QA
+during verification. Current admin credentials:
+<pre><code>Username: admin
+Password: InvDash-CI-2026!</code></pre>
+<strong>Treat this as a placeholder, not a permanent credential</strong> — change it
+(Jenkins UI &rarr; click your username &rarr; Configure &rarr; Password) before this instance
+is used by more than one operator, and never reuse this password anywhere else. You do
+<strong>not</strong> need to repeat first-time setup (§3.2) unless the <code>jenkins_home</code>
+named volume is wiped (see §6).
+</div>
+
+<h3>3.2 First-time setup — only if starting fresh</h3>
+<p>Needed only if this is a genuinely new Jenkins instance (fresh <code>jenkins_home</code>
+volume, or you deliberately wiped it — see §6). Skip this section entirely otherwise.</p>
+<ol>
+  <li>Retrieve the initial admin password:
+    <pre><code>docker exec jenkins-ci cat /var/jenkins_home/secrets/initialAdminPassword</code></pre>
+  </li>
+  <li>Paste it into the setup wizard at <code>http://127.0.0.1:8080</code>.</li>
+  <li>Choose <strong>Install suggested plugins</strong>.</li>
+  <li>Additionally install the <strong>NodeJS plugin</strong> (Manage Jenkins &rarr; Plugins
+  &rarr; Available) — Stage 4 (Frontend tests + typecheck) requires it.</li>
+  <li>Create the admin user when prompted (do not skip this and keep the default admin —
+  set a real username/password).</li>
+  <li>Configure a NodeJS tool named exactly <code>Node20</code> (Manage Jenkins &rarr; Tools
+  &rarr; NodeJS installations &rarr; Add NodeJS) pointing at Node <strong>20.x</strong> —
+  this must match <code>docker/Dockerfile.frontend</code>'s pinned
+  <code>FROM node:20-alpine</code> base image (all three build stages in that Dockerfile pin
+  20-alpine; confirmed no version drift). The <code>tools { nodejs 'Node20' }</code> block in
+  the Jenkinsfile will fail Stage 4 with &ldquo;tool type nodejs does not have an install of
+  Node20&rdquo; until this tool exists under that exact name.</li>
+</ol>
+<div class="callout tip">The GitHub credential referenced in the Jenkinsfile's header comment
+(<code>github-investmentdashboard</code>) is <strong>not required</strong> today — the
+Checkout stage clones the public/currently-accessible
+<code>https://github.com/chailuck/InvestmentDashboard.git</code> with no credential. Only
+create it if that remote becomes private or a future stage needs to push commit
+statuses/tags.</div>
+
+<h2>4. Triggering a build manually</h2>
+<ol>
+  <li>In the Jenkins UI, open the <strong><code>InvestmentDashboard-CI</code></strong> job.</li>
+  <li>Click <strong>Build with Parameters</strong>.</li>
+  <li>Set <strong><code>BRANCH</code></strong> to the git branch you want built (default
+  <code>main</code>).</li>
+  <li>Click <strong>Build</strong>.</li>
+</ol>
+<div class="callout danger">
+<strong>This job has never been triggered.</strong> As of this writing, a direct query
+against the running Jenkins instance shows <code>InvestmentDashboard-CI</code> has zero
+builds (<code>lastBuild: null</code>). It is configured and ready, but it has not been
+proven end-to-end for real. See §9 before you click Build, and watch the first real run's
+console output closely rather than walking away.
+</div>
+
+<h2>5. What each stage does</h2>
+<p>Twelve stages, run in this order (declarative, strictly sequential — see
+<code>Jenkinsfile</code> for the authoritative implementation and inline rationale for each
+stage). This table summarizes; read the file itself for exact behavior before changing
+anything.</p>
+<table>
+  <tr><th>#</th><th>Stage</th><th>What it does</th></tr>
+  <tr><td>1</td><td>Checkout</td><td>Fresh <code>git clone</code> of <code>params.BRANCH</code> into the Jenkins job's own canonical-path workspace (<code>ci/_workspace</code>) — never touches the developer's live checkout under <code>applications/dashboard</code>.</td></tr>
+  <tr><td>2</td><td>Snapshot pre-build image state</td><td>Records the current <code>backend</code> / <code>tracking-backend</code> Compose image IDs (<code>docker compose images -q</code>) <em>before</em> anything can rebuild them, so Stage 5's before/after diff is meaningful. Must run before Stage 3, which also rebuilds these images as a side effect.</td></tr>
+  <tr><td>3</td><td>Backend tests</td><td>Runs both Python services' pytest suites in <strong>throwaway</strong> containers (<code>docker compose run --rm --build --no-deps</code>) against the disposable <code>investment_test_db</code> database on the shared Postgres instance — never against <code>investment_db</code>, and never via <code>docker exec</code> into the live <code>inv_backend</code>/<code>inv_tracking_backend</code> containers. Sequential, not parallel (shared schema DDL risk).</td></tr>
+  <tr><td>4</td><td>Frontend tests + typecheck</td><td>Runs directly on the Jenkins agent via the <code>Node20</code> tool (no Docker): <code>npm ci</code>, <code>npx vitest run --reporter=verbose</code>, <code>npx tsc --noEmit</code>.</td></tr>
+  <tr><td>5</td><td>Build images</td><td><code>docker compose build frontend backend tracking-backend</code>. Compares each service's image ID after the build against the Stage 2 snapshot and sets <code>*_IMAGE_CHANGED</code> flags consumed by Stage 10.</td></tr>
+  <tr><td>6</td><td>Backup database</td><td>Always runs, independent of every other stage. <code>pg_dump</code>s a full, non-owner dump of <code>investment_db</code> from the live <code>inv_postgres</code> container to Jenkins' own <code>/backups</code> mount (host: <code>D:\Documents\Pop\AI Agents\db-backups</code>), named <code>investment_db_FULL_&lt;timestamp&gt;.dump</code> — same naming convention as the manual backup process. Fails the stage if the dump is missing or empty.</td></tr>
+  <tr><td>7</td><td>Detect pending migrations</td><td>Runs <code>alembic current</code> / <code>alembic heads</code> (read-only) against the live <code>inv_backend</code> and <code>inv_tracking_backend</code> containers and sets <code>MIGRATION_PENDING</code> if either service's current revision doesn't match its heads.</td></tr>
+  <tr><td>8</td><td>Migration approval gate</td><td>Materializes as a real, visible stage <strong>only when a migration is actually pending</strong> (otherwise Jenkins shows it as explicitly SKIPPED). Pauses the build with a Jenkins <code>input</code> step. See §7 — this cannot be approved by an agent or automated.</td></tr>
+  <tr><td>9</td><td>Run migration</td><td>Only reached if Stage 7 found a pending migration <em>and</em> Stage 8 was approved. Runs <code>alembic upgrade head</code> against whichever service(s) have a pending migration, then re-verifies <code>current == heads</code>; a mismatch hard-fails the build.</td></tr>
+  <tr><td>10</td><td>Deploy</td><td><code>docker compose up -d --no-deps frontend</code> always (safe no-op if the image didn't change — frontend ships a fully-baked image with no bind mount). <code>docker compose restart backend</code> / <code>tracking-backend</code> only if Stage 5 flagged that service's image as changed (both have live bind mounts, so an unconditional restart would cause an unnecessary availability blip).</td></tr>
+  <tr><td>11</td><td>Smoke test</td><td>Curls four <strong>unauthenticated health endpoints</strong> (backend liveness, tracking-backend liveness + readiness, frontend <code>/api/health</code>) via <code>host.docker.internal</code>. Any non-2xx or unreachable result fails the build. See §9 for why this doesn't hit <code>/tracking/dashboard</code>/<code>/tracking/analysis</code>.</td></tr>
+  <tr><td>12</td><td>Report</td><td><code>post { always { ... } }</code> — always runs, even on failure. Prints a build summary (branch, images built, backup file, migration outcome, smoke-test result, overall status) so a failed run's state is legible without scrolling the full console log.</td></tr>
+</table>
+
+<h2>6. Recovering the Jenkins container itself</h2>
+<pre><code>cd "D:\Documents\Pop\AI Agents\InvestmentDashboard"
+docker compose -f ci/docker-compose.jenkins.yml build --no-cache
+docker compose -f ci/docker-compose.jenkins.yml up -d</code></pre>
+<div class="callout tip"><code>jenkins_home</code> is a <strong>named Docker volume</strong>,
+not a bind mount tied to the container's lifecycle — jobs, plugins, credentials, and build
+history all survive a container rebuild via the commands above. Only explicitly deleting the
+volume itself loses that state:
+<pre><code>docker volume rm jenkins-ci_jenkins_home</code></pre>
+After that, first-time setup (§3.2) must be redone from scratch, including recreating the
+<code>Node20</code> tool and the admin user.</div>
+
+<h2 id="section-7">7. The migration approval gate — exactly what to click</h2>
+<p>When (and only when) Stage 7 finds a pending migration for either service, Stage 8 pauses
+the build with a prompt reading:</p>
+<pre><code>Backup complete (&lt;backup path&gt;). Pending migrations — backend=&lt;true|false&gt;,
+tracking-backend=&lt;true|false&gt;. Approve to run migration?</code></pre>
+<ol>
+  <li>Open the running build's page in the Jenkins UI.</li>
+  <li>The paused stage shows an <strong>&ldquo;Input Requested&rdquo;</strong> banner with the
+  message above and a single button labeled <strong>&ldquo;Approve migration&rdquo;</strong>.</li>
+  <li>Before clicking: verify the backup path named in the prompt actually exists (in the host
+  directory <code>D:\Documents\Pop\AI Agents\db-backups</code>) and is non-empty — Stage 6
+  already checked this before setting <code>BACKUP_FILE</code>, but a human sanity check
+  costs nothing here.</li>
+  <li>Click <strong>Approve migration</strong> to proceed to Stage 9, or <strong>Abort</strong>
+  to reject and fail the build (no migration runs; Deploy/Smoke-test never happen either,
+  since they're downstream of this gate).</li>
+</ol>
+<div class="callout warn">
+<strong>This step requires a human and cannot be automated or approved by an AI agent, a
+script, or a pre-supplied answer.</strong> The gate has a 60-minute timeout; letting it expire
+has the same effect as clicking Abort. There is no way to pre-approve a future build's gate.
+</div>
+
+<h2>8. Relationship to the existing manual deployment runbook</h2>
+<p>This pipeline is an <strong>alternative</strong> path to deployment, not a replacement.
+The existing manual, command-line procedure in
+<a href="../15-deployment/DEPLOYMENT.html">15-deployment/DEPLOYMENT.html</a> (build/deploy
+decision table, standard frontend/backend rebuild procedures, manual rollback) remains fully
+valid and is not superseded by anything in this document.</p>
+<div class="callout warn">
+Because the real <code>InvestmentDashboard-CI</code> job has never been run end-to-end (§9),
+there is no operational track record for this pipeline yet. Until it has been run
+successfully at least once for real, the manual procedure in
+<code>DEPLOYMENT.html</code> should be treated as the <strong>primary, known-working</strong>
+path, and this pipeline as the path being proven out.
+</div>
+
+<h2>9. Known Limitations / Open Items</h2>
+<div class="callout danger">
+This section is intentionally blunt. The pipeline mechanics have been proven; the pipeline
+has <strong>not</strong> been proven as a working end-to-end deployment tool against this
+codebase's actual current state. Do not read this delivery as &ldquo;a finished, hands-off CI
+system.&rdquo;
+</div>
+
+<h3>9.1 The real job has never been triggered</h3>
+<p>A direct query against the running Jenkins instance
+(<code>GET /job/InvestmentDashboard-CI/api/json</code>) confirms
+<code>"builds": []</code>, <code>"lastBuild": null</code> as of this writing. Everything that
+has actually been exercised so far ran through a separate, deliberately reduced scratch job,
+<strong><code>InvestmentDashboard-CI-Verify</code></strong>, which is still present in
+Jenkins (not deleted) alongside the real job — you will see both in the job list. It differs
+from the real pipeline in named ways visible in its own stage names (e.g. it checks out the
+local working tree instead of cloning from GitHub, and its final stage is explicitly labeled
+&ldquo;STOP: Deploy/Migration/Smoke-test intentionally NOT run here&rdquo; — it was built to
+prove Checkout through migration-detection mechanics without ever touching Deploy or the live
+containers' data). All 5 of its builds ended in <code>FAILURE</code>, each stopping at Backend
+tests for the reason in §9.2. <strong>You should expect to be the first person to run the real
+job for real, and should watch that first run closely rather than treating it as routine.</strong></p>
+
+<h3>9.2 Stage 3 (Backend tests) will almost certainly fail on your first real run</h3>
+<p>The most important thing to know before clicking Build. The app currently has
+<strong>48 pre-existing backend test failures</strong>, unrelated to this CI/CD delivery —
+confirmed directly from the verification job's own console log:
+<code>48 failed, 402 passed, 12 warnings in 148.86s</code>. Known causes:</p>
+<ul>
+  <li>Fixture isolation issues in the weekly-scan test suite.</li>
+  <li>Response-shape mismatches in the objective / review-list test suites.</li>
+</ul>
+<p>Because Jenkins declarative pipeline skips every subsequent stage after a stage failure by
+default, a Stage 3 failure blocks Stage 4 onward — Frontend tests, Build images, Backup,
+Migration detection/gate, Deploy, Smoke test, all of it — from ever running. This is exactly
+what happened in all 5 verification builds (confirmed: each downstream stage shows
+&ldquo;skipped due to earlier failure(s)&rdquo; in the console log). <strong>Expect the same
+outcome on the first real build unless one of the two options below is taken first:</strong></p>
+<ol>
+  <li><strong>Fix the 48 failing tests</strong> (the clean option — recommended if there is
+  time before the first real deploy is needed), or</li>
+  <li><strong>(Not yet implemented — a decision for the user/devops to make, not something
+  this delivery implements):</strong> wrap Stage 3's steps in
+  <code>catchError(stageResult: 'UNSTABLE')</code> so known, tracked-but-unrelated test
+  failures mark the build unstable instead of hard-failing it, letting Stages 4+ still run.
+  This trades &ldquo;never deploy past a red test&rdquo; safety for &ldquo;don't let unrelated,
+  already-known failures block every deploy&rdquo; convenience — it should be a deliberate,
+  reviewed choice, not a quiet workaround.</li>
+</ol>
+
+<h3>9.3 Docker socket mount (DooD) — accepted, documented risk</h3>
+<p>The Jenkins container has the host's <code>/var/run/docker.sock</code> bind-mounted in,
+giving it root-equivalent control over the entire Docker host — not unique to this runbook,
+and not a new risk introduced casually. See
+<a href="ADR-001-jenkins-cicd-pipeline.html#risks">ADR-001 §Risks</a> for the full trade-off
+analysis and why Docker-in-Docker was rejected as an alternative.</p>
+
+<h3>9.4 GID-0 container privilege workaround</h3>
+<p>On this host (Docker Desktop, WSL2 backend), <code>/var/run/docker.sock</code> is exposed
+as <code>root:root</code> mode <code>0660</code> — not a named <code>docker</code> group — so
+the Jenkins container's non-root <code>jenkins</code> user was added to <strong>GID 0</strong>
+to reach it (<code>ci/docker/Dockerfile.jenkins</code>). This is a standing, passive
+filesystem privilege inside the container, additive to (not the same risk as) DooD's socket
+access, and is flagged as an accepted residual risk rather than a non-issue. Recommended,
+<strong>not-yet-implemented</strong> hardening follow-up: a
+<code>docker-socket-proxy</code> sidecar (e.g. <code>tecnativa/docker-socket-proxy</code>)
+scoped to only the specific Docker API calls this pipeline actually makes, removing the need
+for both raw socket access and GID-0 membership. See
+<a href="ADR-001-jenkins-cicd-pipeline.html#risks">ADR-001 §Risks</a>.</p>
+
+<h3>9.5 Smoke test scope is narrower than originally envisioned</h3>
+<p>Stage 11 checks four unauthenticated health/liveness/readiness endpoints only. It does
+<strong>not</strong> hit the originally-envisioned <code>/tracking/dashboard</code> or
+<code>/tracking/analysis</code> endpoints, because: (a) no literal
+<code>/tracking/analysis</code> route exists in <code>tracking-backend</code>; (b) the actual
+dashboard endpoints require both a real tracking-set UUID and a valid JWT, and there is no
+seeded, stable, unauthenticated fixture or service account to satisfy that today. Minting a
+token would require piping <code>APP_SECRET_KEY</code> into a Jenkins shell step — a
+secrets-handling change that needs its own security review, not something folded in here.
+Follow-up recommendation (not implemented, needs its own design + security review): either
+provision a dedicated CI service-account JWT plus a permanently-seeded smoke-test fixture via
+a proper seed migration, or add a dedicated unauthenticated diagnostic endpoint.</p>
+
+<h3>9.6 No concurrency lock on the shared workspace path</h3>
+<p>The <code>Lockable Resources</code> Jenkins plugin is not installed on this instance, so
+nothing technically prevents a second, differently-named job from being pointed at the same
+canonical-path <code>customWorkspace</code> and racing this one on the same checkout files,
+DB backup target, and live-container operations. <code>disableConcurrentBuilds()</code> only
+protects against two concurrent runs of <em>this same</em> job. Operator discipline is the
+only current safeguard: never create a second job on this workspace path. Recommended
+follow-up: install Lockable Resources and wrap Stages 6&ndash;9 (or the whole
+<code>stages</code> block) in <code>lock('investmentdashboard-ci-workspace')</code>.</p>
+
+<h2>10. Common failures &amp; recovery</h2>
+<table>
+  <thead><tr><th>Symptom</th><th>Likely cause</th><th>Recovery</th></tr></thead>
+  <tbody>
+    <tr><td>Jenkins container won't start / exits immediately</td><td>Bad image build, or a stale/corrupt <code>jenkins_home</code> volume state.</td><td><code>docker compose -f ci/docker-compose.jenkins.yml logs jenkins</code> for the reason. If it's an image problem, rebuild per §6. Do not delete the volume unless you intend to redo first-time setup.</td></tr>
+    <tr><td><code>bind: address already in use</code> on port 8080</td><td>Another process (or a leftover container) already holds host port 8080.</td><td><code>docker ps --filter "publish=8080"</code> to find what's using it. If it's a stale <code>jenkins-ci</code> container, stop the stack cleanly first (§2) rather than killing the port-holder blind. Do not change the published port to <code>0.0.0.0</code> to work around a conflict — keep it localhost-only.</td></tr>
+    <tr><td>Stage 3/5/anything using <code>docker</code> fails with a permission error talking to <code>docker.sock</code></td><td>The <code>jenkins</code> user inside the container lost GID-0 membership (e.g. after an image rebuild that dropped the <code>Dockerfile.jenkins</code> customization), or the host's socket permissions changed.</td><td>Rebuild the Jenkins image from the current <code>ci/docker/Dockerfile.jenkins</code> (§6) — confirm the <code>groupadd -f docker &amp;&amp; usermod -aG docker,root jenkins</code> line is present and ran. Verify from inside the container: <code>docker exec jenkins-ci id jenkins</code> should list group <code>0(root)</code>.</td></tr>
+    <tr><td>Migration approval gate appears &ldquo;stuck&rdquo;, build not progressing</td><td>This is expected, not a bug — Stage 8 only proceeds on a human clicking Approve/Abort, or after a 60-minute timeout.</td><td>Open the build page, look for the &ldquo;Input Requested&rdquo; banner (§7), and either approve or abort it. If nobody is available to review it, let it time out deliberately (equivalent to Abort) rather than approving blind.</td></tr>
+    <tr><td>Canonical-path mount not resolving — <code>docker compose run</code> in Stage 3 silently sees an empty/wrong project tree</td><td>The Jenkins container's checkout isn't actually living at the canonical WSL2 host-mount path (<code>/run/desktop/mnt/host/d/Documents/Pop/AI Agents/InvestmentDashboard/ci/_workspace</code>), or the drive letter/path in <code>ci/docker-compose.jenkins.yml</code>'s bind mount and the Jenkinsfile's <code>customWorkspace</code> have drifted out of sync.</td><td>Confirm both point at the exact same path (see <a href="ADR-001-jenkins-cicd-pipeline.html">ADR-001</a> for why this must match exactly). Do not &ldquo;simplify&rdquo; this to an arbitrary workspace path — that is the specific, previously-encountered failure mode this design avoids.</td></tr>
+    <tr><td>Stage 4 fails: &ldquo;tool type nodejs does not have an install of Node20&rdquo;</td><td>The <code>Node20</code> NodeJS tool was never configured, or was configured under a different name.</td><td>Manage Jenkins &rarr; Tools &rarr; NodeJS installations &rarr; add one named exactly <code>Node20</code>, version 20.x (see §3.2 step 6).</td></tr>
+  </tbody>
+</table>
+
+<h2>11. Related resources</h2>
+<ul>
+  <li><a href="ADR-001-jenkins-cicd-pipeline.html">ADR-001 — Jenkins CI/CD Pipeline: DooD, canonical-path mount, manual migration gate</a></li>
+  <li><a href="../15-deployment/DEPLOYMENT.html">15-deployment/DEPLOYMENT.html — the manual, command-line deployment procedure (still primary)</a></li>
+  <li><a href="../19-backup-restore/RUNBOOK.html">19-backup-restore/RUNBOOK.html — the in-app backup/restore feature this pipeline's Stage 6 complements (Stage 6 uses <code>pg_dump</code> directly, not the in-app feature)</a></li>
+  <li><a href="../14-migrations/TECHNICAL.html">14-migrations/TECHNICAL.html — Alembic workflow referenced by Stages 7/9</a></li>
+  <li><code>Jenkinsfile</code> (repository root) — the authoritative pipeline definition</li>
+  <li><code>ci/docker-compose.jenkins.yml</code>, <code>ci/docker/Dockerfile.jenkins</code> — the Jenkins container itself</li>
+</ul>
+
+</body>
+</html>

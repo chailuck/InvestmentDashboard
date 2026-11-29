@@ -317,5 +317,33 @@ the DB but absent from the backup are left untouched.</p>
 <code>docker compose build frontend &amp;&amp; docker compose up -d --no-deps frontend</code>.
 Existing <code>backup_*.json.gz</code> files become inert.</p>
 
+<hr>
+
+<h2>14. CI/CD Pipeline (Jenkins) — Alternative Deployment Path</h2>
+
+<div class="callout">A Jenkins-based CI/CD pipeline is also available, covering test → build →
+backup → migration (with human approval) → deploy → smoke-test in one automated run. It is an
+<strong>alternative</strong> path to the manual procedures in this document (§§2&ndash;9
+above), <strong>not a replacement</strong> — everything above remains valid and supported
+regardless of whether the pipeline is used. Full operational detail (starting/stopping
+Jenkins, first-time setup, triggering a build, what each of the 12 stages does, the migration
+approval gate, recovery, and a &ldquo;Known Limitations&rdquo; section) is in
+<a href="../21-ci-cd-pipeline/RUNBOOK.html">21-ci-cd-pipeline/RUNBOOK.html</a>. Design
+rationale (Jenkins + Docker-outside-of-Docker, the canonical-path bind mount, the manual
+migration gate) is in
+<a href="../21-ci-cd-pipeline/ADR-001-jenkins-cicd-pipeline.html">ADR-001</a>.</div>
+
+<div class="callout warn">As of this writing the real <code>InvestmentDashboard-CI</code> Jenkins
+job has <strong>never been triggered end-to-end</strong>, and the app's 48 pre-existing
+backend test failures will very likely fail the pipeline's test stage on the first real run
+(see the runbook's Known Limitations section for detail). Until this pipeline has a proven
+successful run, treat the manual procedures elsewhere in this document as the primary,
+known-working deployment path.</div>
+
+<pre><code># Quick reference — starting the Jenkins stack (see the runbook for full detail)
+cd "D:\Documents\Pop\AI Agents\InvestmentDashboard"
+docker compose -f ci/docker-compose.jenkins.yml up -d
+# UI: http://127.0.0.1:8080 (localhost-only by design)</code></pre>
+
 </body>
 </html>

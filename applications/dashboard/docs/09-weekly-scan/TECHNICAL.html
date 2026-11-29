@@ -67,26 +67,41 @@ alembic upgrade head</code></pre>
 <p><strong>Router prefix:</strong> <code>/api/v1/weekly-scan</code> — all endpoints require Bearer token.</p>
 
 <h3>Scan creation logic</h3>
-<p>When <code>POST /scans</code> is called, the backend first checks for named symbol lists. If none exist, it falls back to the legacy <code>UserScanConfig</code> or the built-in SET50 defaults.</p>
+<p>When <code>POST /scans</code> is called, the backend first checks for named symbol lists. If none exist, it falls back to the legacy <code>UserScanConfig</code> or the built-in SET50 defaults. Because <code>weekly_scan_items</code> has a <code>UNIQUE (scan_id, symbol)</code> constraint (<code>uq_scan_item</code>), a symbol that appears in more than one of the user's lists must still produce only <strong>one</strong> <code>WeeklyScanItem</code> — otherwise the second insert raises an unhandled <code>IntegrityError</code> (500). The code de-duplicates with a <code>seen</code> set as it walks the lists in <code>sort_order</code>: the <strong>first list wins</strong>, so a shared symbol keeps the <code>list_name</code>/<code>market</code> of the highest-priority (lowest <code>sort_order</code>) list it appears in.</p>
 <pre><code># Priority 1: named symbol lists (current model)
-lists = await db.execute(
+lists_result = await db.execute(
     select(UserSymbolList)
     .where(UserSymbolList.user_id == uid)
     .order_by(UserSymbolList.sort_order)
 )
-if symbol_lists := lists.scalars().all():
+symbol_lists = lists_result.scalars().all()
+
+counter = 0
+if symbol_lists:
+    # uq_scan_item = UNIQUE (scan_id, symbol) — a symbol shared across
+    # lists must produce only ONE item. First list wins.
+    seen: set[str] = set()
     for sl in symbol_lists:
-        for i, sym in enumerate(sl.symbols):
-            db.add(WeeklyScanItem(
-                scan_id=scan.id, symbol=sym,
-                list_name=sl.name, market=sl.market, sort_order=i
-            ))
+        for sym in sl.symbols:
+            sym = sym.strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                db.add(WeeklyScanItem(
+                    scan_id=scan.id, symbol=sym, sort_order=counter,
+                    list_name=sl.name, market=sl.market,
+                ))
+                counter += 1
 else:
     # Priority 2: legacy UserScanConfig or SET50_DEFAULT
     config = await db.scalar(select(UserScanConfig).where(UserScanConfig.user_id == uid))
     symbols = config.symbols if config else SET50_DEFAULT
-    for i, sym in enumerate(symbols):
-        db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, sort_order=i))</code></pre>
+    seen = set()
+    for sym in symbols:
+        sym = sym.strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, sort_order=counter))
+            counter += 1</code></pre>
 
 <h3>Partial item update</h3>
 <p>The <code>PUT .../items/{symbol}</code> endpoint uses Pydantic's <code>model_dump(exclude_unset=True)</code> to write only the fields that were explicitly included in the request body. This allows a single colour change without affecting buy price, TP, SL, etc.</p>

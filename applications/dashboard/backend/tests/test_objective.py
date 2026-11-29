@@ -32,6 +32,7 @@ async def _create_position(
     symbol: str = "PTT",
     direction: str = "LONG",
     entry_date: date | None = None,
+    exit_date: date | None = None,
     position_size: int | None = 1000,
     status: str = "active",
     reason: str | None = None,
@@ -43,6 +44,7 @@ async def _create_position(
         symbol=symbol,
         direction=direction,
         entry_date=entry_date or date.today(),
+        exit_date=exit_date,
         entry_price=100.0,
         position_size=position_size,
         status=status,
@@ -56,8 +58,21 @@ async def _create_position(
 
 
 async def _get_user_id_from_token(auth_client: AsyncClient) -> uuid.UUID:
-    """Derive the authenticated user's UUID by hitting /api/v1/users/me."""
-    resp = await auth_client.get("/api/v1/users/me")
+    """Derive the authenticated user's UUID by hitting /api/v1/auth/me.
+
+    There is no GET /api/v1/users/me — only GET /api/v1/users/{user_id}
+    (which greedily matches the literal path segment "me" as a user_id).
+    For a non-admin caller (the "analyst" role used by auth_client) that
+    hits the `current_user.role != "admin" and str(current_user.id) !=
+    user_id` guard in get_user() (app/api/v1/endpoints/users.py), which
+    raises 403 Forbidden before ever attempting uuid.UUID("me") — a response
+    body with no "id" key, hence the KeyError this test used to raise.
+    The real "who am I" endpoint lives on the auth router: GET /auth/me
+    (app/api/v1/endpoints/auth.py), which returns {"id": ..., "email": ...,
+    "name": ..., "role": ..., "createdAt": ...} via _user_response().
+    """
+    resp = await auth_client.get("/api/v1/auth/me")
+    assert resp.status_code == 200, resp.text
     return uuid.UUID(resp.json()["id"])
 
 
@@ -83,14 +98,28 @@ async def test_list_objective_returns_200(auth_client: AsyncClient, db_session: 
 # ── TC-OBJ-BE-02 ──────────────────────────────────────────────────────────────
 
 async def test_list_objective_months_filter(auth_client: AsyncClient, db_session: AsyncSession):
-    """TC-OBJ-BE-02: GET /objective with months=3 filters by entry_date correctly."""
+    """TC-OBJ-BE-02: GET /objective with months=3 filters by entry_date correctly.
+
+    list_objective_positions()'s months filter is documented (and
+    implemented) as: keep a position if EITHER it is still open
+    (exit_date IS NULL) OR its entry_date falls within the window. This is
+    intentional — an open position should not silently disappear from the
+    Objective tab just because it was entered a while ago. So the "old"
+    position here must be CLOSED (status + exit_date set) to actually
+    exercise the entry_date-based exclusion; an old but still-OPEN position
+    (the original version of this test used the default status="active")
+    is correctly always kept, by design, regardless of months.
+    """
     uid = await _get_user_id_from_token(auth_client)
 
     recent_date = date.today() - timedelta(days=30)
     old_date = date.today() - timedelta(days=200)
 
     await _create_position(db_session, uid, symbol="KBANK", entry_date=recent_date)
-    await _create_position(db_session, uid, symbol="BBL", entry_date=old_date)
+    await _create_position(
+        db_session, uid, symbol="BBL", entry_date=old_date,
+        status="closed", exit_date=old_date + timedelta(days=1),
+    )
 
     resp = await auth_client.get("/api/v1/objective", params={"months": 3})
 

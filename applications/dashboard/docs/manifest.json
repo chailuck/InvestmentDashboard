@@ -181,6 +181,14 @@
         { "id": "backup-runbook",    "label": "Operations Runbook", "file": "19-backup-restore/RUNBOOK.html"  },
         { "id": "backup-api",        "label": "API Reference",    "file": "02-infrastructure/API-BACKUP.html" }
       ]
+    },
+    {
+      "id": "ci-cd-pipeline",
+      "label": "CI/CD Pipeline (Jenkins)",
+      "children": [
+        { "id": "cicd-runbook", "label": "Operations Runbook", "file": "21-ci-cd-pipeline/RUNBOOK.html" },
+        { "id": "cicd-adr",     "label": "ADR-001: Pipeline Architecture", "file": "21-ci-cd-pipeline/ADR-001-jenkins-cicd-pipeline.html" }
+      ]
     }
   ]
 }

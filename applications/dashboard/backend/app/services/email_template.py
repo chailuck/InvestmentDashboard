@@ -89,10 +89,23 @@ def _clamp(val: float) -> float:
     return max(0.0, min(100.0, val))
 
 
-def _abbr(s: str | None) -> str:
+def _abbr_strategy(s: str | None) -> str:
+    """Abbreviate a strategy name via _STRATEGY_ABBR (case-insensitive lookup).
+
+    Unknown strategies pass through unchanged (trimmed). Falsy input returns "".
+    """
     if not s:
         return ""
-    return _STRATEGY_ABBR.get(s.strip(), s.strip())
+    trimmed = s.strip()
+    return _STRATEGY_ABBR.get(trimmed.upper(), trimmed)
+
+
+def _fmt(value: Any, decimals: int = 2) -> str:
+    """Format a numeric value with thousands separators; non-numeric/None → em dash."""
+    v = _f(value)
+    if v is None:
+        return "—"
+    return f"{v:,.{decimals}f}"
 
 
 def _card(content: str) -> str:
@@ -241,7 +254,7 @@ def _plan_cell(item: dict, day_price: float | None,
     buy   = _f(item.get("buy_price"))
     sl    = _f(item.get("sl"))
     tp    = _f(item.get("tp"))
-    strat = _abbr(item.get("strategy"))
+    strat = _abbr_strategy(item.get("strategy"))
 
     # Change %
     change_pct: float | None = None
@@ -535,6 +548,15 @@ def _render_weekly_scan(data: dict | None) -> str:
                 f'<div>{chips}</div></div>'
             )
 
+    if not sym_rows:
+        # Mirrors the empty-state messaging pattern used by the other
+        # sections (purchase plan / portfolio) when there is nothing
+        # actionable to show.
+        sym_rows = (
+            f'<p style="margin:10px 0 0 0;color:{_INK_MUT};font-size:11px;">'
+            f'No CYAN or GREEN items.</p>'
+        )
+
     subtitle = (
         f'<p style="margin:0 0 10px 0;font-size:10px;color:{_INK_MUT};">'
         f'{data.get("name","")}</p>'
@@ -554,7 +576,7 @@ def _render_purchase_plan(
 ) -> str:
     h = _heading("Purchase Watchlist")
     if data is None:
-        return _card(h + f'<p style="color:{_INK_MUT};font-size:11px;">No purchase plan available.</p>')
+        return _card(h + f'<p style="color:{_INK_MUT};font-size:11px;">No purchase plan data available.</p>')
     items = [i for i in data.get("purchase_items", []) if i.get("stock")]
     if not items:
         return _card(h + f'<p style="color:{_INK_MUT};font-size:11px;">No items in purchase plan.</p>')
@@ -698,6 +720,13 @@ def _render_portfolio_detail_table(positions: list[dict], show_open_col: bool = 
                "Current ฿", "Size", "Net P&L", "P&L%", "Status"]
     thead = "".join(f'<th style="{TH}">{h}</th>' for h in headers)
 
+    # Biggest movers (by absolute P&L%) first — a digest is meant to surface
+    # what matters most to a reader skimming it, unlike the interactive
+    # on-screen PositionsTable where the user sorts columns themselves.
+    positions = sorted(
+        positions, key=lambda p: abs(p.get("pnlPct", 0.0) or 0.0), reverse=True
+    )
+
     rows_html = ""
     for pos in positions:
         is_short  = str(pos.get("direction", "")).upper() == "SHORT"
@@ -742,7 +771,7 @@ def _render_portfolio_detail_table(positions: list[dict], show_open_col: bool = 
             f'<td style="{TD_MONO}color:{_INK_PRI};">{f"{cur_p:.2f}" if (cur_p and not is_closed) else "—"}</td>'
             f'<td style="{TD_MONO}color:{_INK_SEC};">{int(pos.get("positionSize", 0)):,}</td>'
             f'<td style="{TD_MONO}color:{pnl_c};font-weight:600;">{pnl_sign}{net_pnl:,.0f}</td>'
-            f'<td style="{TD_MONO}color:{pnl_c};font-weight:600;">{pct_sign}{pnl_pct:.1f}%</td>'
+            f'<td style="{TD_MONO}color:{pnl_c};font-weight:600;">{pct_sign}{pnl_pct:.2f}%</td>'
             f'<td style="{TD}"><span style="display:inline-block;padding:1px 7px;border-radius:4px;'
             f'font-size:10px;font-weight:700;background:{status_c}22;color:{status_c};">'
             f'{status_lbl}</span></td>'

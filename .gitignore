@@ -43,3 +43,6 @@ Thumbs.db
 # Uploads / generated data
 applications/dashboard/backend/uploads/
 .claude/worktrees/federated-plotting-cherny
+
+# Jenkins CI — custom workspace subdirectory under the canonical bind mount
+ci/_workspace/

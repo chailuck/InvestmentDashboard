@@ -1,0 +1,83 @@
+# ── Jenkins controller with Docker CLI (DooD) ──────────────────────────────
+#
+# This image intentionally does NOT install or run a Docker daemon (dockerd).
+# The container talks to the HOST's Docker daemon via the bind-mounted
+# /var/run/docker.sock (Docker-outside-of-Docker). Only the docker CLI and
+# the compose plugin are installed here, following Docker's official
+# "install just the CLI" apt procedure for Debian/Ubuntu-based images.
+#
+# Base: jenkins/jenkins:lts-jdk17 (Debian-based, Java 17 — required by
+# current Jenkins LTS).
+FROM jenkins/jenkins:lts-jdk17
+
+USER root
+
+# Install the Docker CLI + compose plugin only (no dockerd, no containerd).
+# Uses Docker's official apt repository so we get a real docker-ce-cli
+# package and the docker-compose-plugin (i.e. `docker compose`, not the
+# legacy standalone `docker-compose` python binary).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        gnupg \
+    && install -m 0755 -d /etc/apt/keyrings \
+    && curl -fsSL https://download.docker.com/linux/debian/gpg \
+        | gpg --dearmor -o /etc/apt/keyrings/docker.gpg \
+    && chmod a+r /etc/apt/keyrings/docker.gpg \
+    && . /etc/os-release \
+    && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian ${VERSION_CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        docker-ce-cli \
+        docker-compose-plugin \
+    && rm -rf /var/lib/apt/lists/*
+
+# The jenkins image's default `jenkins` user (uid 1000) needs permission to
+# talk to the host's docker.sock. On a native Linux host that socket is
+# normally owned by a "docker" group with some GID — that's what the
+# `groupadd -f docker && usermod -aG docker jenkins` below targets.
+#
+# EMPIRICALLY VERIFIED DEVIATION on this machine (Docker Desktop, WSL2
+# backend): the socket exposed at /var/run/docker.sock inside containers is
+# owned `root:root` mode 0660 — not a "docker"-named group at all — so
+# membership in a same-named "docker" group grants nothing here. The only
+# way to reach it as a non-root user is membership in GID 0 (root).
+#
+# Security note (corrected — Gate 3 Finding 7): adding a non-root user to
+# GID 0 is normally flagged by container hardening reviews, and it should
+# be here too. This comment previously claimed GID 0 membership "does not
+# meaningfully widen" the blast radius on top of DooD's existing
+# root-on-host-equivalent socket access — that overstated the safety of the
+# workaround. Socket-based root-equivalence and literal GID-0 filesystem
+# membership are DIFFERENT attack surfaces, not the same one restated:
+# socket access grants root-equivalence only via actively constructing a
+# privileged docker command; GID-0 membership is a standing, PASSIVE
+# privilege inside this container's filesystem that requires no
+# docker.sock interaction at all. Since this pipeline runs `npm ci` and
+# pip-install-driven test suites (Stage 3/Stage 4 — dependency installs
+# from third-party registries), a compromised dependency gets an EASIER
+# local-privilege-escalation path via GID-0-writable root-owned files than
+# via constructing a privileged docker command. These two risks are
+# ADDITIVE, not equivalent. Accepting this is a deliberate, documented
+# trade-off for this delivery — an ACCEPTED RESIDUAL RISK, not a non-issue.
+#
+# FLAGGED FOR SECURITY REVIEW (Gate 4): a docker-socket-proxy sidecar
+# (e.g. tecnativa/docker-socket-proxy), scoped to only the specific Docker
+# API endpoints this pipeline actually calls (compose up/build/exec/
+# restart — no arbitrary `docker run`, no privileged-container creation),
+# would reduce BOTH this GID-0 risk and the general DooD blast radius at
+# the same time: the Jenkins container would talk to the proxy instead of
+# the raw socket, and would no longer need docker.sock (or GID 0) access
+# itself at all. NOT implemented in this delivery (out of scope/time) —
+# recommending it here as a hardening follow-up for security-engineer to
+# evaluate and scope during Gate 4.
+#
+# If this pipeline is ever moved off Docker Desktop to a Linux host where
+# /var/run/docker.sock is group-owned by a real non-zero-GID "docker"
+# group, drop the `,root` below — it will no longer be needed (independent
+# of the socket-proxy recommendation above).
+RUN groupadd -f docker && usermod -aG docker,root jenkins
+
+USER jenkins

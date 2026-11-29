@@ -187,15 +187,38 @@ async def test_get_positions_db_mode_returns_empty_list(auth_client: AsyncClient
     """
     When portfolio_mode is 'db' and no positions exist, the response has an
     empty positions list and a total of 0.
+
+    `_portfolio_mode()` (app/api/v1/endpoints/portfolio_tracker.py) reads
+    `portfolio_mode` from the user's DEFAULT PORTFOLIO row — never from
+    `User.portfolio_mode`, which is a legacy/dead column left over from
+    before multi-portfolio support (the model still defines it, but no
+    routing logic reads it any more). The previous version of this test set
+    `user.portfolio_mode = "db"`, which was a no-op: with no Portfolio row
+    for a fresh test user, `_portfolio_mode(None)` falls back to "excel",
+    and — because this test does not mock
+    `app.services.portfolio_excel.get_positions` (unlike
+    test_get_positions_excel_mode_patches_service, which does) — the
+    request fell through to the REAL excel-backed code path and returned
+    whatever positions happen to exist in the working Excel file on disk
+    (observed as 4 in this environment), not the intended clean "db mode,
+    no rows" result.
     """
     from sqlalchemy import select
     from app.models.user import User
+    from app.models.portfolio import Portfolio
 
-    # Force user to db mode
     result = await db_session.execute(select(User).where(User.email == "test@example.com"))
     user = result.scalar_one()
-    user.portfolio_mode = "db"
-    await db_session.flush()
+
+    # Force db mode on the user's DEFAULT portfolio (the thing the endpoint
+    # actually checks), not on the unused User.portfolio_mode column.
+    db_session.add(Portfolio(
+        user_id=user.id,
+        name="Default",
+        is_default=True,
+        portfolio_mode="db",
+    ))
+    await db_session.commit()
 
     resp = await auth_client.get("/api/v1/portfolio-tracker/positions")
     assert resp.status_code == 200

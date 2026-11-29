@@ -47,7 +47,12 @@ async def test_list_reviews_returns_list(auth_client: AsyncClient):
 
 
 async def test_create_and_get_review(auth_client: AsyncClient):
-    """Create a review for a past week, then retrieve it."""
+    """Create a review for a past week, then retrieve it.
+
+    GET /review-list/{id} returns `trade_items` + `hold_items` (two separate
+    arrays, split by item_type), not a single flat `items` array — see
+    get_review() in app/api/v1/endpoints/review_list.py.
+    """
     past_monday = _monday(date.today()) - timedelta(weeks=2)
 
     resp = await auth_client.post(
@@ -62,7 +67,8 @@ async def test_create_and_get_review(auth_client: AsyncClient):
     data = resp.json()
     assert data["id"] == review_id
     assert data["week_start"] == past_monday.isoformat()
-    assert data["items"] == []
+    assert data["trade_items"] == []
+    assert data["hold_items"] == []
     assert "open_suggestions" in data
 
 
@@ -82,7 +88,15 @@ async def test_create_duplicate_week_fails(auth_client: AsyncClient):
 
 
 async def test_add_and_patch_item(auth_client: AsyncClient):
-    """Add a BUY item then patch its reason and feeling."""
+    """Add a TRADE item (buy leg) then patch its buy_reason and buy_feeling.
+
+    ReviewItemIn.item_type only accepts "TRADE" or "HOLD" (see
+    app/schemas/weekly_review.py) — there is no "BUY"/"SELL" item_type; a
+    single TRADE item carries both an optional buy leg and an optional sell
+    leg (buy_date/buy_price/buy_size, sell_date/sell_price/sell_size), and
+    annotations are split into buy_reason/buy_feeling vs sell_reason/
+    sell_feeling rather than a generic reason/feeling pair.
+    """
     r = await auth_client.get("/api/v1/review-list/current-week")
     review_id = r.json()["id"]
 
@@ -90,46 +104,56 @@ async def test_add_and_patch_item(auth_client: AsyncClient):
         f"/api/v1/review-list/{review_id}/items",
         json={
             "symbol": "BH",
-            "item_type": "BUY",
-            "transaction_date": date.today().isoformat(),
-            "price": 120.50,
-            "size": 500,
+            "item_type": "TRADE",
+            "buy_date": date.today().isoformat(),
+            "buy_price": 120.50,
+            "buy_size": 500,
         },
     )
     assert resp.status_code == 201
     item_id = resp.json()["id"]
     assert resp.json()["symbol"] == "BH"
-    assert resp.json()["item_type"] == "BUY"
+    assert resp.json()["item_type"] == "TRADE"
 
     patch_resp = await auth_client.patch(
         f"/api/v1/review-list/{review_id}/items/{item_id}",
-        json={"buy_reason": "Strong breakout above MA50", "feeling": 4},
+        json={"buy_reason": "Strong breakout above MA50", "buy_feeling": 4},
     )
     assert patch_resp.status_code == 200
     assert patch_resp.json()["buy_reason"] == "Strong breakout above MA50"
-    assert patch_resp.json()["feeling"] == 4
+    assert patch_resp.json()["buy_feeling"] == 4
 
 
 async def test_feeling_validation(auth_client: AsyncClient):
-    """Feeling values outside 1–5 are rejected with 422."""
+    """Feeling values outside the allowed set (1, 2, 4, or 5) are rejected with 422.
+
+    item_type must be "TRADE" or "HOLD" (not "SELL" — see
+    ReviewItemPatch.validate_feeling in app/schemas/weekly_review.py), and
+    the feeling field is buy_feeling/sell_feeling, not a generic "feeling".
+    """
     r = await auth_client.get("/api/v1/review-list/current-week")
     review_id = r.json()["id"]
 
     item_resp = await auth_client.post(
         f"/api/v1/review-list/{review_id}/items",
-        json={"symbol": "AOT", "item_type": "SELL"},
+        json={"symbol": "AOT", "item_type": "HOLD"},
     )
+    assert item_resp.status_code == 201
     item_id = item_resp.json()["id"]
 
     bad_resp = await auth_client.patch(
         f"/api/v1/review-list/{review_id}/items/{item_id}",
-        json={"feeling": 6},
+        json={"buy_feeling": 6},
     )
     assert bad_resp.status_code == 422
 
 
 async def test_delete_item(auth_client: AsyncClient):
-    """Delete an item and confirm it's gone from the review."""
+    """Delete an item and confirm it's gone from the review.
+
+    GET /review-list/{id} splits items into trade_items + hold_items (see
+    test_create_and_get_review above) rather than a flat `items` array.
+    """
     r = await auth_client.get("/api/v1/review-list/current-week")
     review_id = r.json()["id"]
 
@@ -145,7 +169,8 @@ async def test_delete_item(auth_client: AsyncClient):
     assert del_resp.status_code == 204
 
     detail_resp = await auth_client.get(f"/api/v1/review-list/{review_id}")
-    items = detail_resp.json()["items"]
+    body = detail_resp.json()
+    items = body["trade_items"] + body["hold_items"]
     assert all(i["id"] != item_id for i in items)
 
 
@@ -208,7 +233,12 @@ async def test_review_not_accessible_by_other_user(auth_client: AsyncClient):
 
 
 async def test_sell_item_has_sell_reason(auth_client: AsyncClient):
-    """SELL item can have sell_reason set."""
+    """A TRADE item's sell leg can have sell_reason / sell_feeling set.
+
+    There is no standalone "SELL" item_type or generic "price"/"size"/
+    "feeling" fields — a sell leg on a TRADE item uses sell_date/sell_price/
+    sell_size and is annotated via sell_reason/sell_feeling.
+    """
     r = await auth_client.get("/api/v1/review-list/current-week")
     review_id = r.json()["id"]
 
@@ -216,24 +246,29 @@ async def test_sell_item_has_sell_reason(auth_client: AsyncClient):
         f"/api/v1/review-list/{review_id}/items",
         json={
             "symbol": "CPALL",
-            "item_type": "SELL",
-            "price": 55.25,
-            "size": 1000,
+            "item_type": "TRADE",
+            "sell_date": date.today().isoformat(),
+            "sell_price": 55.25,
+            "sell_size": 1000,
         },
     )
+    assert item_resp.status_code == 201
     item_id = item_resp.json()["id"]
 
     patch_resp = await auth_client.patch(
         f"/api/v1/review-list/{review_id}/items/{item_id}",
-        json={"sell_reason": "Hit take-profit target", "feeling": 5},
+        json={"sell_reason": "Hit take-profit target", "sell_feeling": 5},
     )
     assert patch_resp.status_code == 200
     assert patch_resp.json()["sell_reason"] == "Hit take-profit target"
-    assert patch_resp.json()["feeling"] == 5
+    assert patch_resp.json()["sell_feeling"] == 5
 
 
 async def test_review_detail_items_in_correct_parts(auth_client: AsyncClient):
-    """Detail endpoint returns items separable by item_type for Part 1 vs Part 2."""
+    """Detail endpoint returns items separated into Part 1 (trade_items) vs
+    Part 2 (hold_items) — matching get_review()'s actual split by item_type
+    (only "TRADE" and "HOLD" exist; there is no three-way BUY/SELL/HOLD
+    split)."""
     past_monday = _monday(date.today()) - timedelta(weeks=7)
     create_resp = await auth_client.post(
         "/api/v1/review-list",
@@ -243,11 +278,11 @@ async def test_review_detail_items_in_correct_parts(auth_client: AsyncClient):
 
     await auth_client.post(
         f"/api/v1/review-list/{review_id}/items",
-        json={"symbol": "BBL", "item_type": "BUY"},
+        json={"symbol": "BBL", "item_type": "TRADE"},
     )
     await auth_client.post(
         f"/api/v1/review-list/{review_id}/items",
-        json={"symbol": "SCB", "item_type": "SELL"},
+        json={"symbol": "SCB", "item_type": "TRADE"},
     )
     await auth_client.post(
         f"/api/v1/review-list/{review_id}/items",
@@ -255,9 +290,9 @@ async def test_review_detail_items_in_correct_parts(auth_client: AsyncClient):
     )
 
     detail = await auth_client.get(f"/api/v1/review-list/{review_id}")
-    items = detail.json()["items"]
+    body = detail.json()
+    trade_symbols = {i["symbol"] for i in body["trade_items"]}
+    hold_symbols = {i["symbol"] for i in body["hold_items"]}
 
-    types = {i["symbol"]: i["item_type"] for i in items}
-    assert types.get("BBL") == "BUY"
-    assert types.get("SCB") == "SELL"
-    assert types.get("MINT") == "HOLD"
+    assert trade_symbols == {"BBL", "SCB"}
+    assert hold_symbols == {"MINT"}

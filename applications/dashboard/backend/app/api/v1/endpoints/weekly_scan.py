@@ -442,10 +442,19 @@ async def create_scan(body: ScanCreate, user_id: UserId, db: DB) -> dict[str, An
 
     counter = 0
     if symbol_lists:
+        # A symbol appearing in more than one of the user's lists must only
+        # produce ONE WeeklyScanItem per scan — (scan_id, symbol) is unique
+        # (uq_scan_item). Without this guard, two lists sharing a symbol
+        # (a perfectly normal thing for a user to set up) raise an
+        # unhandled IntegrityError here. First occurrence wins, so a
+        # symbol keeps the list_name/market/sort_order of the
+        # highest-priority (lowest sort_order) list it appears in.
+        seen: set[str] = set()
         for sl in symbol_lists:
             for sym in sl.symbols:
                 sym = sym.strip().upper()
-                if sym:
+                if sym and sym not in seen:
+                    seen.add(sym)
                     db.add(WeeklyScanItem(
                         scan_id=scan.id,
                         symbol=sym,
@@ -457,9 +466,11 @@ async def create_scan(body: ScanCreate, user_id: UserId, db: DB) -> dict[str, An
     else:
         config = await db.scalar(select(UserScanConfig).where(UserScanConfig.user_id == uid))
         symbols = config.symbols if config else SET50_DEFAULT
+        seen = set()
         for sym in symbols:
             sym = sym.strip().upper()
-            if sym:
+            if sym and sym not in seen:
+                seen.add(sym)
                 db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, sort_order=counter))
                 counter += 1
 
