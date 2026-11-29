@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADR-001: Jenkins CI/CD Pipeline — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 900px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .25rem }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.6 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.callout { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .75rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn { border-color: #d29922; background: rgba(58,46,10,.12) }
+.callout.tip { border-color: #3fb950; background: rgba(26,58,42,.12) }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>ADR-001: Jenkins CI/CD Pipeline — DooD, Canonical-Path Mount, and Manual Migration Gate</h1>
+
+<p><strong>Date:</strong> 2026-09-27 &nbsp;·&nbsp;
+<strong>Status:</strong> <span class="badge green">Accepted</span> — passed Engineering
+(Gate 3, twice), Security (Gate 4), and Quality (Gate 5, conditional) review &nbsp;·&nbsp;
+<strong>Deciders:</strong> solution-architect, backend-engineer, devops-platform-engineer,
+security-engineer, qa-engineer</p>
+
+<div class="callout">Operational procedures for using this pipeline are in
+<a href="RUNBOOK.html">RUNBOOK.html</a>, including a &ldquo;Known Limitations&rdquo; section
+this ADR's Risks section (§Risks) cross-references. Read both together.</div>
+
+<h2>Context</h2>
+<p>InvestmentDashboard has, until now, been deployed exclusively through manual
+command-line steps documented in
+<a href="../15-deployment/DEPLOYMENT.html">15-deployment/DEPLOYMENT.html</a>
+(<code>docker compose build</code> / <code>up -d</code>, manual <code>alembic upgrade
+head</code>, manual <code>pg_dump</code> backups run at an operator's discretion). This works
+but has no enforced test gate, no enforced pre-migration backup, and depends entirely on the
+deploying human remembering every step in the right order.</p>
+<p>The team decided to introduce an automated pipeline that: runs both services' test suites
+and the frontend's tests/typecheck before anything is built; always takes a verified database
+backup before touching schema; detects whether a migration is actually pending rather than
+running one unconditionally; requires an explicit human approval before any migration runs
+against the shared <code>investment_db</code>; builds and deploys only what changed; and
+smoke-tests the result. Constraints shaping the design:</p>
+<ul>
+  <li>Single-developer-machine environment: Windows 11 + Docker Desktop with the WSL2
+  backend, not a dedicated Linux CI host or a cloud runner fleet.</li>
+  <li>The pipeline must operate on the <strong>same already-running live containers</strong>
+  the developer uses day to day (<code>inv_postgres</code>, <code>inv_backend</code>,
+  <code>inv_tracking_backend</code>, <code>inv_frontend</code>) — it deploys by
+  restarting/updating them in place, not by standing up a parallel environment.</li>
+  <li>No dedicated CI/ops budget for hosted runners or a Kubernetes-based CI platform; the
+  pipeline needed to run on the same machine as the app, using Docker Desktop's existing
+  Docker daemon.</li>
+</ul>
+
+<h2>Decision</h2>
+<p>We will run <strong>Jenkins</strong> as a single container
+(<code>ci/docker-compose.jenkins.yml</code>, <code>ci/docker/Dockerfile.jenkins</code>),
+isolated from the app's own Compose project under its own project name
+(<code>jenkins-ci</code>) and its own network (<code>jenkins-ci-net</code>), published only
+on <code>127.0.0.1:8080</code>.</p>
+<p>The Jenkins container talks to the <strong>host's own Docker daemon</strong> via a
+bind-mounted <code>/var/run/docker.sock</code> — Docker-outside-of-Docker (DooD) — rather
+than running a nested <code>dockerd</code> inside the container. No daemon runs inside the
+Jenkins container itself; only the <code>docker</code> CLI and the Compose plugin are
+installed.</p>
+<p id="canonical-path"><strong>The single most important, hardest-won decision in this
+delivery: the Jenkins job's own workspace checkout must live at the exact canonical WSL2
+Docker-Desktop host-mount path</strong>, not an arbitrary path:</p>
+<pre><code>/run/desktop/mnt/host/d/Documents/Pop/AI Agents/InvestmentDashboard/ci/_workspace</code></pre>
+<p>This is wired in two places that must stay in sync:</p>
+<ul>
+  <li><code>ci/docker-compose.jenkins.yml</code> bind-mounts the real Windows project
+  directory into the Jenkins container at that exact path:
+  <pre><code>volumes:
+  - 'D:\Documents\Pop\AI Agents\InvestmentDashboard:/run/desktop/mnt/host/d/Documents/Pop/AI Agents/InvestmentDashboard'</code></pre>
+  </li>
+  <li>The <code>Jenkinsfile</code>'s <code>agent</code> block sets a matching
+  <code>customWorkspace</code>:
+  <pre><code>agent {
+    node {
+        label ''
+        customWorkspace '/run/desktop/mnt/host/d/Documents/Pop/AI Agents/InvestmentDashboard/ci/_workspace'
+    }
+}</code></pre>
+  </li>
+</ul>
+<p><strong>Why this specific path, and why it matters:</strong> the pipeline's test stages
+(Stage 3, &ldquo;Backend tests&rdquo;) run <code>docker compose run --rm --build --no-deps
+&lt;service&gt;</code> against the app's own <code>docker-compose.yml</code>, which declares
+its own bind mounts relative to itself (e.g. <code>./backend:/app</code>). When
+<code>docker compose run</code> executes, the Docker <em>daemon</em> — not the Jenkins
+container — resolves that relative path against its own view of the host filesystem. On
+Docker Desktop's WSL2 backend, the daemon's view of &ldquo;the host filesystem&rdquo; is the
+<code>/run/desktop/mnt/host/&lt;drive&gt;/...</code> namespace. If the Jenkins container's
+checkout lives anywhere else (an arbitrary path like <code>/workspace</code> was tried first),
+the daemon cannot map that path back to a real host location at all: <code>docker compose
+run</code> silently created <strong>empty phantom directories</strong> inside the throwaway
+containers and silently lost writes, rather than erroring — this was an empirically observed
+failure mode on this machine, not a theoretical one, and cost real debugging time to
+diagnose. Mounting the project at the canonical path makes the Jenkins container's own view
+of the checkout and the daemon's view of &ldquo;the same files&rdquo; identical, so the
+relative bind mounts resolve correctly.</p>
+<p>The migration approval gate is a native Jenkins declarative <code>input</code> step
+(Stage 8), materializing only when Stage 7 detects an actual pending migration, with a
+60-minute timeout. We deliberately kept this manual rather than fully automating migrations.</p>
+<p>The pipeline is manual-trigger-only (<code>Build with Parameters</code>, no webhook) for
+this delivery.</p>
+
+<h2>Alternatives Considered</h2>
+<ul>
+  <li><strong>GitHub Actions (hosted runners).</strong> Pros: no local CI infrastructure to
+  maintain, familiar YAML syntax, free minutes for a repo this size. Cons: a hosted runner
+  cannot reach this machine's already-running, localhost-only live containers at all — a
+  <em>self-hosted</em> GitHub Actions runner would be required, which reduces to solving the
+  exact same DooD/socket-access problem as Jenkins, with no native equivalent of Jenkins'
+  <code>input</code> step for the migration approval gate (would need a third-party action or
+  a manual environment-protection-rule approval, both less direct). Rejected: no net benefit
+  over Jenkins for this single-machine, human-gated use case.</li>
+  <li><strong>Docker-in-Docker (DinD — a nested <code>dockerd</code> running inside the
+  Jenkins container, with its own isolated storage).</strong> Pros: stronger isolation from
+  the host daemon; a compromised build can't directly control host containers. Cons: a nested
+  daemon is heavier, has known volume-mounting and networking friction, and —
+  decisively — a nested daemon runs in its own isolated container namespace and <strong>cannot
+  see or control the host's already-running <code>inv_postgres</code>/<code>inv_backend</code>/
+  etc. containers</strong> at all, which this pipeline's backup, migration, deploy, and
+  smoke-test stages all require by design (they operate on the live stack, not a fresh
+  parallel one). Rejected: DooD was the only option that lets the pipeline reach the containers
+  it needs to operate on.</li>
+  <li><strong>Arbitrary Jenkins workspace path</strong> (e.g. the default
+  <code>/var/jenkins_home/workspace/&lt;job&gt;</code>, or any path not aligned with the
+  WSL2 host-mount namespace). Pros: no special configuration, &ldquo;just works&rdquo; on a
+  typical Linux CI host. Cons: empirically broken on this machine — see the canonical-path
+  explanation above. Rejected after direct verification of the failure mode.</li>
+  <li><strong>Fully automatic migrations (no approval gate).</strong> Pros: faster pipeline,
+  no human bottleneck. Cons: <code>investment_db</code> is a single shared database backing
+  the whole application; an unreviewed schema change applied automatically on every green
+  build is a correctness and availability risk with no human checkpoint. Rejected — kept the
+  manual <code>input</code> gate (Stage 8), backed by a verified pre-migration backup
+  (Stage 6) that always runs first regardless of whether a migration is pending.</li>
+  <li><strong>Named-group socket permission (<code>docker</code> group with a specific GID)
+  instead of GID-0 membership.</strong> The conventional, lower-risk way to grant a non-root
+  container user access to <code>docker.sock</code> on Linux. Rejected as inapplicable on
+  this specific host: Docker Desktop's WSL2 backend exposes
+  <code>/var/run/docker.sock</code> as <code>root:root</code> mode <code>0660</code> — there
+  is no non-zero &ldquo;docker&rdquo; GID to join here, verified directly. GID-0 membership
+  was the only way to reach the socket as the non-root <code>jenkins</code> user on this
+  host. See §Risks for the accepted trade-off this created.</li>
+</ul>
+
+<h2>Consequences</h2>
+<ul>
+  <li><strong>Positive:</strong> deployment gains a repeatable, test-gated, backed-up,
+  migration-reviewed path, distinct from (and not replacing) the manual procedure. The
+  canonical-path failure mode is now documented in three places (this ADR, the
+  <code>Jenkinsfile</code> header comment, the <code>docker-compose.jenkins.yml</code> comment)
+  so it cannot be silently reintroduced by a future &ldquo;simplification.&rdquo;</li>
+  <li><strong>Positive:</strong> the backup stage (Stage 6) runs unconditionally on
+  <em>every</em> pipeline execution, not just ones with a pending migration — this is a
+  strictly stronger backup posture than the previous ad hoc, operator-discretion process.</li>
+  <li><strong>Negative:</strong> the pipeline is tied to this specific host's WSL2 path
+  structure and drive layout. Moving it to a Linux CI runner (self-hosted or hosted) would
+  require reworking the canonical-path logic — it is not portable as-is.</li>
+  <li><strong>Negative:</strong> DooD and the GID-0 workaround both widen the Jenkins
+  container's effective privilege over the host beyond what a fully isolated CI runner would
+  have. Accepted as a deliberate, documented trade-off (see §Risks), not an oversight.</li>
+  <li><strong>Negative:</strong> because deploy/migration/smoke-test all act on the live,
+  shared containers rather than a parallel environment, a second job or a concurrent build
+  pointed at the same resources could interfere with an in-progress one. Mitigated today only
+  by <code>disableConcurrentBuilds()</code> and operator discipline — see §Risks.</li>
+</ul>
+
+<h2 id="risks">Risks</h2>
+<table>
+  <thead><tr><th>Risk</th><th>Severity</th><th>Mitigation</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>DooD gives the Jenkins container root-equivalent control over the entire Docker
+      host via <code>/var/run/docker.sock</code> — a compromised pipeline step (e.g. a
+      malicious dependency pulled in by <code>npm ci</code> or <code>pip install</code>) could
+      run arbitrary privileged containers on the host.</td>
+      <td><span class="badge red">High</span> — accepted</td>
+      <td>Reviewed and accepted at Security (Gate 4) as necessary for this pipeline's
+      operating model (see Alternatives — DinD cannot reach the live containers). Recommended,
+      <strong>not-yet-implemented</strong> follow-up: a <code>docker-socket-proxy</code>
+      sidecar scoped to only the specific Docker API calls this pipeline makes (compose
+      up/build/exec/restart — never arbitrary <code>docker run</code> or privileged-container
+      creation), removing the need for direct socket access entirely.</td>
+    </tr>
+    <tr>
+      <td>Non-root <code>jenkins</code> user was added to <strong>GID 0</strong> to reach
+      <code>docker.sock</code> on this host (Docker Desktop exposes it as
+      <code>root:root 0660</code>, not a named <code>docker</code> group) — a standing,
+      passive filesystem privilege inside the container that requires no socket interaction
+      at all, additive to (not the same risk as) the DooD access above. Since Stage 3/4 run
+      <code>npm ci</code> / <code>pip install</code> from third-party registries, a
+      compromised dependency has an easier local-privilege-escalation path via
+      GID-0-writable root-owned files.</td>
+      <td><span class="badge yellow">Medium</span> — accepted</td>
+      <td>Accepted as a deliberate, documented trade-off for this delivery (flagged and
+      corrected during Gate 3 review after an earlier draft understated it — see
+      <code>ci/docker/Dockerfile.jenkins</code> inline comment). Same
+      <code>docker-socket-proxy</code> follow-up above would also close this gap by removing
+      the need for GID-0 membership. If this pipeline is ever moved to a Linux host with a
+      real non-zero-GID <code>docker</code> group, the GID-0 grant should be dropped in favor
+      of that group.</td>
+    </tr>
+    <tr>
+      <td>No concurrency protection against a second, differently-named Jenkins job being
+      pointed at the same <code>customWorkspace</code> path — would race on the same checkout,
+      the same live-container operations, and the same backup target.
+      <code>disableConcurrentBuilds()</code> only protects against two concurrent runs of the
+      <em>same</em> job.</td>
+      <td><span class="badge yellow">Medium</span></td>
+      <td>The Lockable Resources plugin is not installed on this Jenkins instance (verified —
+      <code>/var/jenkins_home/plugins</code> was empty at the time this was checked). Current
+      mitigation is operator discipline only: never create a second job on this workspace
+      path. Recommended follow-up: install Lockable Resources and wrap Stages 6&ndash;9 (or
+      the whole pipeline) in <code>lock('investmentdashboard-ci-workspace')</code>.</td>
+    </tr>
+    <tr>
+      <td>Manual migration approval gate depends entirely on a human being available to click
+      Approve/Abort within 60 minutes; there is no secondary approver path.</td>
+      <td><span class="badge blue">Low</span></td>
+      <td>Accepted — this is the intended safety property, not a bug. A stuck gate is meant
+      to block deployment rather than time out into an automatic approval. See
+      <a href="RUNBOOK.html#section-7">RUNBOOK.html §7</a>.</td>
+    </tr>
+    <tr>
+      <td>The real <code>InvestmentDashboard-CI</code> job has never been run end-to-end —
+      only a separate, deliberately reduced verification job has exercised the mechanics
+      (Checkout through migration-detection, explicitly stopping before Deploy). The app's
+      current 48 pre-existing backend test failures will very likely fail Stage 3 on the
+      first real run, blocking every stage after it.</td>
+      <td><span class="badge red">High</span> — open</td>
+      <td>Not a design flaw in this ADR's decisions, but a real operational gap. See
+      <a href="RUNBOOK.html">RUNBOOK.html §9 (Known Limitations / Open Items)</a> for the full
+      detail and the two options (fix the 48 tests, or adopt
+      <code>catchError(stageResult: 'UNSTABLE')</code> on Stage 3) left for the user/devops to
+      decide between.</td>
+    </tr>
+  </tbody>
+</table>
+
+</body>
+</html>

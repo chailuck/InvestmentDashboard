@@ -1,0 +1,68 @@
+# Jenkins CI stack — isolated from the app stack's `dashboard` compose
+# project (explicit `name:` below avoids project-name collisions and
+# accidental `docker compose down` cross-talk).
+#
+# CRITICAL: the project bind mount below MUST use the canonical WSL2
+# Docker Desktop host path (/run/desktop/mnt/host/<drive-lower>/...), not an
+# arbitrary path like /workspace. This was empirically proven on this
+# machine: mounting at an arbitrary path silently created empty phantom
+# directories inside the container and silently lost writes, because
+# `docker compose run` (used by the Jenkinsfile's test stages) resolves the
+# *app* compose file's own relative bind mounts (e.g. `./backend:/app`)
+# against the daemon's real view of the host filesystem — which only lines
+# up when the Jenkins container's own checkout lives at that exact
+# canonical path. See the Jenkinsfile header comment for the stage-by-stage
+# breakdown of where this alignment is (and isn't) load-bearing.
+name: jenkins-ci
+
+networks:
+  default:
+    name: jenkins-ci-net
+    # Deliberately NOT joining the app stack's `dashboard-net`. Jenkins
+    # reaches the running app stack only via already-published host ports
+    # through host.docker.internal, never via the app's internal network.
+
+volumes:
+  jenkins_home:
+
+services:
+  jenkins:
+    build:
+      context: ./docker
+      dockerfile: Dockerfile.jenkins
+    container_name: jenkins-ci
+    restart: unless-stopped
+    ports:
+      # Localhost-only — do NOT expose 0.0.0.0:8080. The Jenkins UI/API must
+      # not be reachable from outside this machine.
+      - "127.0.0.1:8080:8080"
+    environment:
+      # Container support + a conservative heap cap given the 2g mem_limit
+      # below. Deliberately NOT setting
+      # -Djenkins.install.runSetupWizard=false — the first-run setup wizard
+      # and initial-admin-password flow must stay enabled so a human
+      # completes first-time setup (installs the NodeJS plugin, creates the
+      # GitHub credential placeholder, etc. — see Jenkinsfile / runbook).
+      JAVA_OPTS: "-XX:+UseContainerSupport -XX:MaxRAMPercentage=50.0"
+    volumes:
+      # Jenkins' own state (jobs, plugins, credentials, build history).
+      - jenkins_home:/var/jenkins_home
+      # DooD — Jenkins shells out to the HOST's Docker daemon.
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Canonical-path project checkout — see header comment. Kept as a
+      # single mount for the whole Jenkins workspace (not special-cased
+      # per-stage) per the architect's explicit simplicity/maintainability
+      # recommendation, even though only the `docker compose run` test
+      # stages strictly require this exact path.
+      - 'D:\Documents\Pop\AI Agents\InvestmentDashboard:/run/desktop/mnt/host/d/Documents/Pop/AI Agents/InvestmentDashboard'
+      # Jenkins' own native mount for the backup stage's pg_dump output —
+      # separate from the project bind mount above (this one does not need
+      # to be canonical-path-aligned: the backup stage writes to it via a
+      # plain shell redirect inside the Jenkins container, not via a
+      # docker-compose bind-mount resolution).
+      - 'D:\Documents\Pop\AI Agents\db-backups:/backups'
+    # Classic compose v2 resource fields. NOTE: `deploy.resources.limits` is
+    # swarm-only and is silently ignored by plain `docker compose up` — do
+    # not use it here.
+    mem_limit: 2g
+    cpus: "2.0"

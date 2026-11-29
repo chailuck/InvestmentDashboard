@@ -102,6 +102,46 @@ async def db_session(engine) -> AsyncIterator[AsyncSession]:
             pass
 
 
+# ── Per-test DB isolation ─────────────────────────────────────────────────────
+#
+# `engine` is session-scoped and only drops+recreates all tables ONCE for the
+# whole test session (see above). The app's `get_db` override also gives
+# every request its OWN session that commits independently of the test's own
+# `db_session` (see module docstring) — there is no shared transaction to
+# roll back at the end of a test. Net effect: any row committed by a test
+# (directly via `db_session`, or indirectly via `auth_client`/`client`
+# requests that hit a real endpoint) persists and leaks into every
+# subsequent test in the session, in whatever order pytest happens to run
+# them.
+#
+# This caused real, confirmed failures:
+#   - tests/test_weekly_scan.py: earlier tests' symbol lists accumulated for
+#     the same user, so create_scan's "insert one WeeklyScanItem per
+#     (list, symbol) pair" logic hit the uq_scan_item (scan_id, symbol)
+#     unique constraint on a duplicated symbol across lists — verified via
+#     the actual IntegrityError/DETAIL text from a real run.
+#   - tests/test_portfolio_tracker.py::test_get_positions_db_mode_returns_empty_list
+#     (order-dependent — not in the original failing list when run as part
+#     of the full suite, but fails when the file is run alone with a
+#     different pollution pattern): asserts a fresh user has 0 positions,
+#     which earlier tests (e.g. test_objective.py, test_review_list.py)
+#     violate by creating PortfolioDbPosition rows for the same
+#     "test@example.com" default user.
+#
+# Fix: truncate every app table after each test. Using DELETE (not raw
+# TRUNCATE) in reverse metadata-sorted-table order avoids FK violations
+# without needing CASCADE. This runs in the teardown phase, which — because
+# this fixture declares no dependencies — executes LAST (teardown order is
+# the reverse of setup order), i.e. after `auth_client`/`client`/etc. have
+# already torn down their dependency_overrides for that test.
+@pytest_asyncio.fixture(autouse=True)
+async def _isolate_db_between_tests(engine) -> AsyncIterator[None]:
+    yield
+    async with engine.begin() as conn:
+        for table in reversed(Base.metadata.sorted_tables):
+            await conn.execute(table.delete())
+
+
 # ── get_db override that gives the app its OWN fresh session per request ─────
 
 def _make_db_override(eng):

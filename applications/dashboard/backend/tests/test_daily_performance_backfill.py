@@ -86,9 +86,17 @@ class TestComputeSnapshotValues:
     """TC-001 through TC-007: P&L business logic."""
 
     def test_TC001_open_long_pnl_correct(self):
-        """Active LONG: open_pnl = (current_price - entry_price) × size."""
+        """Active LONG: open_pnl = (current_price - entry_price) × size.
+
+        `investment` now echoes the `cash_investment` argument directly (see
+        the "Investment semantics" docstring on _compute_snapshot_values —
+        it deliberately no longer reflects position cost-basis), so it must
+        be passed explicitly here to exercise that field meaningfully.
+        """
         pos = _pos(entry_price=100.0, size=10, status="active")
-        r = _compute_snapshot_values([pos], date(2024, 6, 1), lambda s: 120.0)
+        r = _compute_snapshot_values(
+            [pos], date(2024, 6, 1), lambda s: 120.0, cash_investment=1000.0
+        )
         assert r["investment"] == pytest.approx(1000.0)
         assert r["open_pnl"] == pytest.approx(200.0)
         assert r["closed_pnl"] == pytest.approx(0.0)
@@ -544,23 +552,53 @@ class TestRunHistoricalBackfill:
 
     @pytest.mark.asyncio
     async def test_TC021_weekends_are_skipped(self):
-        """Saturday and Sunday dates must not produce upsert calls."""
+        """Saturday and Sunday dates must not produce upsert calls.
+
+        NOTE on the mock: run_historical_backfill issues several distinct
+        db.execute() calls in sequence — initial positions load, DELETE
+        existing rows, positions re-fetch after the delete commit, THEN the
+        cash-transactions load, and finally per-day upserts. The old version
+        of this test used the shared `_db()` helper, whose single
+        `return_value` is reused for every one of those calls — including
+        the cash-transactions query. That fed the position MagicMock (which
+        has no `.date` attribute) into the cash-transaction code path,
+        which does `tx.date <= snapshot_date`, raising
+        "'<=' not supported between instances of 'MagicMock' and
+        'datetime.date'" and recording it as a per-day error. This is a
+        test-fixture defect (not a real bug in run_historical_backfill) —
+        confirmed by running the suite and inspecting the actual exception
+        text/traceback. The fix: give the cash-transactions query (and any
+        further calls) an explicitly empty result instead of reusing the
+        positions result.
+        """
         saturday = date(2024, 6, 8)   # Saturday
         sunday = date(2024, 6, 9)     # Sunday
         monday = date(2024, 6, 10)    # Monday — only eligible weekday
 
         pos = _pos(entry_date=saturday)
-        db_mock = _db(pos)
 
-        # Track how many times db.execute is called (first call = positions load;
-        # subsequent calls = upserts for weekdays)
-        execute_calls = []
-        original_execute = db_mock.execute
+        def _result(rows: list) -> MagicMock:
+            scalars = MagicMock()
+            scalars.all.return_value = rows
+            result = MagicMock()
+            result.scalars.return_value = scalars
+            return result
+
+        positions_result = _result([pos])
+        empty_result = _result([])  # cash transactions / anything beyond — irrelevant here
+
+        # Calls in order: initial positions load, DELETE existing rows,
+        # positions re-fetch after delete commit, cash transactions load,
+        # then per-day upserts (covered by the empty_result fallback).
+        call_sequence = [positions_result, empty_result, positions_result, empty_result]
+
+        execute_calls: list = []
 
         async def tracking_execute(stmt):
             execute_calls.append(stmt)
-            return await original_execute(stmt)
+            return call_sequence.pop(0) if call_sequence else empty_result
 
+        db_mock = AsyncMock()
         db_mock.execute = tracking_execute
 
         with patch("app.services.daily_performance_service._fetch_price_history", return_value={}):
@@ -597,10 +635,27 @@ class TestRunHistoricalBackfill:
 
     @pytest.mark.asyncio
     async def test_TC023_lock_released_when_db_raises_during_execution(self):
-        """The finally block must discard the lock even when an exception escapes."""
+        """The finally block must discard the lock even when an exception escapes.
+
+        The injected exception fires on the SECOND db.execute() call, which
+        is the pre-loop `DELETE FROM daily_performance ...` step (see
+        run_historical_backfill, step 3) — this happens BEFORE the per-day
+        loop even starts, so it is outside the per-day try/except that
+        catches and counts errors for individual days. Reading the actual
+        code confirms there is no outer `except` around the function body,
+        only a bare `try/finally` that releases the concurrency lock — so an
+        exception here is expected to propagate to the caller, not be
+        swallowed. The previous version of this test called
+        run_historical_backfill without `pytest.raises` (and had a
+        misleading inline comment claiming the exception "is caught
+        per-day"), so it failed on the escaping exception itself rather
+        than on any assertion. The lock-release guarantee is real; the test
+        just needs to expect the exception.
+        """
         pos = _pos(entry_date=date(2024, 6, 7))
 
-        # First execute() call returns the positions; second call raises
+        # First execute() call returns the positions; second call (the
+        # pre-loop DELETE) raises.
         scalars_mock = MagicMock()
         scalars_mock.all.return_value = [pos]
         positions_result = MagicMock()
@@ -616,10 +671,10 @@ class TestRunHistoricalBackfill:
             with patch("app.services.daily_performance_service.date") as mock_date_cls:
                 mock_date_cls.today.return_value = date(2024, 6, 7)
                 mock_date_cls.side_effect = lambda *a: date(*a)
-                # The DB exception is caught per-day — function should complete
-                await run_historical_backfill(
-                    db_mock, USER_ID, PORTFOLIO_ID, start_date=date(2024, 6, 7)
-                )
+                with pytest.raises(Exception, match="DB connection lost"):
+                    await run_historical_backfill(
+                        db_mock, USER_ID, PORTFOLIO_ID, start_date=date(2024, 6, 7)
+                    )
 
         # Lock must be released regardless of what happened inside
         assert PORTFOLIO_ID not in svc._active_backfills

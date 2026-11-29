@@ -202,6 +202,12 @@ If the user has no lists but has a legacy `UserScanConfig` record, the endpoint 
 
 **`POST /scans` — creation logic:**
 
+`weekly_scan_items` has a `UNIQUE (scan_id, symbol)` constraint (`uq_scan_item`), so a symbol appearing
+in more than one of the user's lists must still produce only **one** `WeeklyScanItem` — otherwise the
+second insert raises an unhandled `IntegrityError` (500). The code de-duplicates with a `seen` set while
+walking the lists in `sort_order`: **first list wins**, so a shared symbol keeps the `list_name`/`market`
+of the highest-priority (lowest `sort_order`) list it appears in.
+
 ```python
 # Priority 1: named symbol lists
 lists_result = await db.execute(
@@ -209,16 +215,28 @@ lists_result = await db.execute(
 )
 symbol_lists = lists_result.scalars().all()
 
+counter = 0
 if symbol_lists:
+    # uq_scan_item = UNIQUE (scan_id, symbol) — dedupe, first list wins
+    seen: set[str] = set()
     for sl in symbol_lists:
         for sym in sl.symbols:
-            db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, list_name=sl.name, market=sl.market, ...))
+            sym = sym.strip().upper()
+            if sym and sym not in seen:
+                seen.add(sym)
+                db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, sort_order=counter, list_name=sl.name, market=sl.market))
+                counter += 1
 else:
     # Priority 2: legacy UserScanConfig, fallback to SET50_DEFAULT
     config = await db.scalar(select(UserScanConfig).where(...))
     symbols = config.symbols if config else SET50_DEFAULT
+    seen = set()
     for sym in symbols:
-        db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, ...))
+        sym = sym.strip().upper()
+        if sym and sym not in seen:
+            seen.add(sym)
+            db.add(WeeklyScanItem(scan_id=scan.id, symbol=sym, sort_order=counter))
+            counter += 1
 ```
 
 **`POST /scans/{scan_id}/refresh` — merge logic:**  

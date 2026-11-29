@@ -8,11 +8,29 @@ Coverage areas:
     - Render with all sections None (graceful degradation)
     - Render with partial sections (None mix)
     - Weekly scan: colour counts, CYAN/GREEN symbol chips
-    - Purchase plan: triggered row styling, stale price warning, strategy abbreviations
+    - Purchase plan: by-date table headers, cell content, strategy abbreviations
     - Portfolio: P&L colouring, sort order, total row
     - Structural invariants: DOCTYPE, max-width, inline CSS only
     - Strategy abbreviation helper
     - Float formatting helper
+
+Data contracts
+--------------
+``render_daily_digest`` is called in production by
+``EmailService.send_daily_digest`` (app/services/email_service.py). The
+fixtures below mirror the *actual* shapes built there:
+
+  * portfolio    -> {"open_positions": [...], "closed_recent": [...], "summary": {...}}
+    (NOT a flat "positions" list — see ``_fetch_portfolio`` in email_service.py)
+  * purchase_plan -> {"purchase_items": [...], "name": ...}  (unchanged)
+  * weekly_scan   -> {"items": [...], "name": ...}  (unchanged)
+
+The purchase-plan / portfolio "by-date" table (``_by_date_table``) renders
+per-day cell content (BUY:/CURR:/strategy) only for days present in
+``week_days``, using ``is_today`` + the item's own ``current_price`` /
+``currentPrice`` as a shortcut around needing a full ``price_history`` map.
+Tests that need cell content (not just the ticker header) pass
+``week_days=_week_days()``.
 """
 
 from __future__ import annotations
@@ -28,11 +46,22 @@ from app.services.email_template import (
 
 # ── Fixtures / shared test data ───────────────────────────────────────────────
 
+def _week_days(today_iso: str = "2026-06-30") -> list[dict]:
+    """One non-today day + one 'today' day, matching _get_current_week_days()'s shape."""
+    return [
+        {"iso": "2026-06-29", "label": "Mon", "date_label": "29 Jun", "is_today": False},
+        {"iso": today_iso, "label": "Tue", "date_label": "30 Jun", "is_today": True},
+    ]
+
+
 def _make_scan(items: list[dict] | None = None) -> dict:
+    # NOTE: must distinguish "not given" (None) from "given as empty" ([]) —
+    # `items or [...]` would silently discard an intentionally empty list
+    # because [] is falsy in Python.
     return {
         "id": "scan-1",
         "name": "2026-06-30",
-        "items": items or [
+        "items": items if items is not None else [
             {"symbol": "AOT", "color_mark": "CYAN", "strategy": "BO", "buy_price": 50.0, "sl": 48.0, "tp": 55.0, "remark": None, "list_name": "A"},
             {"symbol": "BDMS", "color_mark": "CYAN", "strategy": None, "buy_price": None, "sl": None, "tp": None, "remark": None, "list_name": "A"},
             {"symbol": "PTT", "color_mark": "GREEN", "strategy": "BOD", "buy_price": 30.0, "sl": 28.0, "tp": 35.0, "remark": None, "list_name": "B"},
@@ -48,7 +77,7 @@ def _make_purchase_plan(items: list[dict] | None = None) -> dict:
         "id": "plan-1",
         "name": "2026-06-30",
         "plan_type": "purchase",
-        "purchase_items": items or [
+        "purchase_items": items if items is not None else [
             {
                 "id": "item-1",
                 "sort_order": 0,
@@ -77,42 +106,72 @@ def _make_purchase_plan(items: list[dict] | None = None) -> dict:
     }
 
 
-def _make_portfolio(positions: list[dict] | None = None, total_net_pnl: float = 3500.0) -> dict:
+def _make_position(
+    symbol: str,
+    *,
+    net_pnl: float,
+    pnl_pct: float,
+    entry_price: float = 100.0,
+    current_price: float | None = 110.0,
+    sl: float | None = None,
+    tp: float | None = None,
+    status: str = "active",
+) -> dict:
+    """Build one position dict matching email_service._ser_active/_ser_closed output."""
     return {
-        "positions": positions or [
-            {
-                "id": "pos-1",
-                "symbol": "PTT",
-                "direction": "LONG",
-                "entryDate": "2026-06-01",
-                "entryPrice": 30.0,
-                "currentPrice": 33.0,
-                "positionSize": 1000,
-                "netPnl": 3000.0,
-                "pnlPct": 10.0,
-                "sl": 28.0,
-                "tp": 36.0,
-                "status": "active",
-                "remarks": None,
-            },
-            {
-                "id": "pos-2",
-                "symbol": "KBANK",
-                "direction": "LONG",
-                "entryDate": "2026-06-10",
-                "entryPrice": 140.0,
-                "currentPrice": 135.0,
-                "positionSize": 100,
-                "netPnl": -500.0,
-                "pnlPct": -3.57,
-                "sl": 130.0,
-                "tp": 155.0,
-                "status": "active",
-                "remarks": None,
-            },
-        ],
-        "total": 2,
-        "totalNetPnl": total_net_pnl,
+        "id": f"pos-{symbol}",
+        "symbol": symbol,
+        "direction": "LONG",
+        "entryDate": "2026-06-01",
+        "exitDate": None,
+        "entryPrice": entry_price,
+        "exitPrice": None,
+        "currentPrice": current_price,
+        "positionSize": 1000,
+        "netPnl": net_pnl,
+        "pnlPct": pnl_pct,
+        "sl": sl,
+        "tp": tp,
+        "status": status,
+        "remarks": None,
+    }
+
+
+def _make_portfolio(
+    open_positions: list[dict] | None = None,
+    closed_recent: list[dict] | None = None,
+    total_net_pnl: float = 3500.0,
+) -> dict:
+    """Mirrors the real {"open_positions", "closed_recent", "summary"} contract
+    built by EmailService._fetch_portfolio — NOT a flat "positions" list."""
+    if open_positions is None:
+        # Deliberately NOT in abs(pnlPct)-descending order, so tests that
+        # assert on sort order actually exercise the sorting behaviour
+        # rather than passing by accident of input order.
+        open_positions = [
+            _make_position("KBANK", entry_price=140.0, current_price=135.0,
+                            net_pnl=-500.0, pnl_pct=-3.57, sl=130.0, tp=155.0),
+            _make_position("PTT", entry_price=30.0, current_price=33.0,
+                            net_pnl=3000.0, pnl_pct=10.0, sl=28.0, tp=36.0),
+        ]
+    if closed_recent is None:
+        closed_recent = []
+    return {
+        "open_positions": open_positions,
+        "closed_recent": closed_recent,
+        "summary": {
+            "investmentValue": 30000.0,
+            "alltimeClosedPnl": 0.0,
+            "alltimeClosedPnlPct": 0.0,
+            "openPnl": sum(p["netPnl"] for p in open_positions),
+            "openPnlPct": 0.0,
+            "totalValue": 30000.0 + total_net_pnl,
+            "totalPnl": total_net_pnl,
+            "totalPnlPct": 0.0,
+            "winrate": 0.0,
+            "totalClosed": 0,
+            "winningClosed": 0,
+        },
     }
 
 
@@ -166,9 +225,12 @@ class TestRenderDailyDigestStructure:
         html = render_daily_digest(None, None, None, GENERATED_AT)
         assert 'charset="utf-8"' in html.lower() or "charset=utf-8" in html.lower()
 
-    def test_max_width_600(self) -> None:
+    def test_max_width_960(self) -> None:
+        """The digest intentionally uses a wide (960px) layout to fit the
+        multi-column by-date table (5 stock columns x 160px + date column),
+        unlike a classic single-column 600px marketing email."""
         html = render_daily_digest(None, None, None, GENERATED_AT)
-        assert "600" in html
+        assert "960" in html
 
     def test_no_style_block(self) -> None:
         """Gmail strips <style> blocks; all CSS must be inline."""
@@ -262,33 +324,66 @@ class TestPurchasePlanSection:
         # The triggered row uses font-weight:700
         assert "font-weight:700" in html
 
-    def test_stale_price_warning_symbol(self) -> None:
+    def test_stale_price_cell_renders_blank(self) -> None:
+        """BDMS has current_price=None. The by-date design (which mirrors
+        PlanCellDisplay.tsx exactly — verified against
+        frontend/src/components/action-plan/PlanCellDisplay.tsx, which has
+        no stale-price indicator at all) renders a blank cell rather than a
+        warning glyph. This replaces the old assertion that a '⚠' character
+        appears, which was never true of the current by-date template and
+        has no frontend counterpart to match."""
         plan = _make_purchase_plan()
-        html = render_daily_digest(None, plan, None, GENERATED_AT)
-        # BDMS has current_price=None → should show the warning
-        assert "⚠" in html
+        html = render_daily_digest(None, plan, None, GENERATED_AT, week_days=_week_days())
+        assert isinstance(html, str)
+        # AOT (has a price) shows its BUY line; BDMS does not crash the render.
+        assert "BUY:" in html
+        assert "⚠" not in html
 
     def test_strategy_abbreviation_applied(self) -> None:
-        plan = _make_purchase_plan()
-        html = render_daily_digest(None, plan, None, GENERATED_AT)
+        """Both items need a resolvable price on the 'today' row for their
+        cell (and therefore their strategy abbreviation) to render at all —
+        see module docstring on week_days/current_price."""
+        plan = _make_purchase_plan(items=[
+            {
+                "id": "item-1", "sort_order": 0, "stock": "AOT",
+                "current_price": 51.25, "buy_price": 50.0, "tp": 55.0, "sl": 48.0,
+                "strategy": "BREAK OUT", "reason": "strong momentum", "triggered": True,
+            },
+            {
+                "id": "item-2", "sort_order": 1, "stock": "BDMS",
+                "current_price": 23.0, "buy_price": 22.5, "tp": 25.0, "sl": 21.0,
+                "strategy": "BUY ON DIP", "reason": None, "triggered": False,
+            },
+        ])
+        html = render_daily_digest(None, plan, None, GENERATED_AT, week_days=_week_days())
         assert "BO" in html      # "BREAK OUT" → "BO"
         assert "BOD" in html     # "BUY ON DIP" → "BOD"
 
     def test_empty_plan_shows_message(self) -> None:
         plan = _make_purchase_plan(items=[])
         html = render_daily_digest(None, plan, None, GENERATED_AT)
-        assert "No items in the current purchase plan" in html
+        assert "No items in purchase plan" in html
 
     def test_column_headers_present(self) -> None:
+        """The by-date table's header row shows a static 'Date' column, the
+        stock tickers themselves as per-column headers, and SL/TP sub-labels
+        — there are no literal 'Symbol'/'Entry'/'Current'/'Strategy' column
+        headers in this layout (those only existed in the old flat-table
+        design). This matches _by_date_table's actual header-building code."""
         plan = _make_purchase_plan()
         html = render_daily_digest(None, plan, None, GENERATED_AT)
-        for header in ("Symbol", "Entry", "Current", "SL", "TP", "Strategy"):
-            assert header in html
+        assert ">Date<" in html
+        assert "AOT" in html
+        assert "BDMS" in html
+        assert "SL" in html
+        assert "TP" in html
 
     def test_buy_price_formatted(self) -> None:
+        """Buy price is rendered with 1 decimal place, matching
+        PlanCellDisplay.tsx's `item.buy_price!.toFixed(1)` exactly."""
         plan = _make_purchase_plan()
-        html = render_daily_digest(None, plan, None, GENERATED_AT)
-        assert "50.00" in html   # buy_price for AOT
+        html = render_daily_digest(None, plan, None, GENERATED_AT, week_days=_week_days())
+        assert "50.0" in html   # buy_price for AOT
 
     def test_plan_name_in_subtitle(self) -> None:
         plan = _make_purchase_plan()
@@ -310,14 +405,17 @@ class TestPortfolioSection:
         assert "KBANK" in html
 
     def test_positive_pnl_uses_green_colour(self) -> None:
+        """#22C55E is the app's --gain token (globals.css / tailwind.config.ts),
+        not the old hardcoded #10b981 — the live design tokens were verified
+        directly against frontend/src/app/globals.css."""
         portfolio = _make_portfolio()
         html = render_daily_digest(None, None, portfolio, GENERATED_AT)
-        assert "#10b981" in html   # green for positive P&L
+        assert "#22C55E" in html
 
     def test_negative_pnl_uses_red_colour(self) -> None:
         portfolio = _make_portfolio()
         html = render_daily_digest(None, None, portfolio, GENERATED_AT)
-        assert "#ef4444" in html   # red for negative P&L
+        assert "#EF4444" in html
 
     def test_pnl_percentage_formatted(self) -> None:
         portfolio = _make_portfolio()
@@ -337,17 +435,27 @@ class TestPortfolioSection:
         assert "-1,200" in html
 
     def test_sort_by_abs_pnl_pct_desc(self) -> None:
-        """PTT (10%) must appear before KBANK (-3.57%) in the output."""
+        """PTT (10%) must appear before KBANK (-3.57%) in the Open Positions
+        detail table.
+
+        The default fixture deliberately lists KBANK before PTT so this test
+        actually exercises _render_portfolio_detail_table's
+        sort-by-abs(pnlPct)-descending behaviour instead of passing by
+        accident of input order. We slice past the "Open Positions" heading
+        because the by-date table above it renders stock tickers as column
+        headers in the caller's original (unsorted) order, which is a
+        separate, independent rendering and not what this test targets."""
         portfolio = _make_portfolio()
         html = render_daily_digest(None, None, portfolio, GENERATED_AT)
-        ptt_pos = html.index("PTT")
-        kbank_pos = html.index("KBANK")
+        detail_section = html.split("Open Positions</div>", 1)[1]
+        ptt_pos = detail_section.index("PTT")
+        kbank_pos = detail_section.index("KBANK")
         assert ptt_pos < kbank_pos, "Higher abs P&L% should sort first"
 
     def test_no_active_positions_message(self) -> None:
-        portfolio = {"positions": [], "total": 0, "totalNetPnl": 0.0}
+        portfolio = {"open_positions": [], "closed_recent": [], "summary": {}}
         html = render_daily_digest(None, None, portfolio, GENERATED_AT)
-        assert "No active positions" in html
+        assert "No positions" in html
 
     def test_column_headers_present(self) -> None:
         portfolio = _make_portfolio()
