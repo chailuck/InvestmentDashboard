@@ -55,6 +55,16 @@ export interface BackupResult {
   uncovered_tables?: string[]
 }
 
+/** Pending cascade acknowledgement raised by a 409 `cascade-ack-required` response. */
+interface CascadePrompt {
+  table: string
+  file: File
+  detail: string
+  dependentTables: string[]
+}
+
+const CASCADE_ACK_TYPE = 'urn:backup:error:cascade-ack-required'
+
 // ── Helpers ────────────────────────────────────────────────────────────────────
 
 function fmtDate(iso: string) {
@@ -189,6 +199,7 @@ export default function BackupPage() {
   const [importMode, setImportMode] = useState<'append' | 'replace'>('append')
   const [psvReplaceConfirm, setPsvReplaceConfirm] = useState('')
   const [importing, setImporting] = useState(false)
+  const [cascadePrompt, setCascadePrompt] = useState<CascadePrompt | null>(null)
   const [restoreTarget, setRestoreTarget] = useState<RestoreTarget | null>(null)
 
   const { data: backups = [], isLoading } = useQuery<BackupMeta[]>({
@@ -312,30 +323,55 @@ export default function BackupPage() {
 
   // ── PSV import ───────────────────────────────────────────────────────────────
 
-  const handlePsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]
-    if (!file) return
-    // Guard: destructive replace requires the exact `REPLACE <table>` phrase.
-    if (importMode === 'replace' && psvReplaceConfirm !== psvReplaceToken) {
-      e.target.value = ''
-      return
-    }
+  /**
+   * Posts the PSV import. `acknowledgeCascade` is only ever true when the admin
+   * has explicitly confirmed the cascade warning — it is never set automatically.
+   */
+  const submitPsvImport = async (file: File, table: string, acknowledgeCascade: boolean) => {
     setImporting(true); setResult(null); setError(null)
     try {
       const form = new FormData(); form.append('file', file)
-      let url = `/backup/import-table/${selectedTable}?mode=${importMode}`
+      let url = `/backup/import-table/${table}?mode=${importMode}`
       if (importMode === 'replace') {
-        url += `&confirm=${encodeURIComponent(psvReplaceToken)}`
+        url += `&confirm=${encodeURIComponent(`REPLACE ${table}`)}`
+        if (acknowledgeCascade) url += '&acknowledge_cascade=true'
       }
       const { data } = await apiClient.post(url, form, {
         headers: { 'Content-Type': 'multipart/form-data' },
       })
-      setOk({ total_rows: data.imported, row_counts: { [selectedTable]: data.imported } })
+      setCascadePrompt(null)
+      setOk({ total_rows: data.imported, row_counts: { [table]: data.imported } })
       qc.invalidateQueries({ queryKey: ['backup-list'] })
       qc.invalidateQueries({ queryKey: ['backup-tables'] })
     } catch (err: any) {
-      setErr(err?.response?.data?.detail ?? 'Import failed')
-    } finally { setImporting(false); e.target.value = '' }
+      const body = err?.response?.data
+      if (
+        err?.response?.status === 409 &&
+        body?.type === CASCADE_ACK_TYPE &&
+        Array.isArray(body.dependent_tables)
+      ) {
+        // Destructive cascade: stop and ask for a second, explicit confirmation.
+        setCascadePrompt({
+          table,
+          file,
+          detail: typeof body.detail === 'string' ? body.detail : '',
+          dependentTables: body.dependent_tables.map(String),
+        })
+      } else {
+        setCascadePrompt(null)
+        setErr(body?.detail ?? 'Import failed')
+      }
+    } finally { setImporting(false) }
+  }
+
+  const handlePsvImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    // Guard: destructive replace requires the exact `REPLACE <table>` phrase.
+    if (importMode === 'replace' && psvReplaceConfirm !== psvReplaceToken) return
+    setCascadePrompt(null)
+    await submitPsvImport(file, selectedTable, false)
   }
 
   // ── Render ───────────────────────────────────────────────────────────────────
@@ -560,6 +596,49 @@ export default function BackupPage() {
                       placeholder={`REPLACE ${selectedTable}`}
                       className="input w-full text-[11px] py-1"
                     />
+                  </div>
+                )}
+
+                {cascadePrompt && (
+                  <div
+                    role="alertdialog"
+                    aria-labelledby="psv-cascade-title"
+                    aria-describedby="psv-cascade-desc"
+                    className="rounded-lg border border-loss/40 bg-loss/8 p-3 space-y-2 text-[11px] text-loss"
+                  >
+                    <p id="psv-cascade-title" className="flex items-center gap-1.5 font-semibold">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      Destructive cascade - confirmation required
+                    </p>
+                    <div id="psv-cascade-desc" className="space-y-1.5">
+                      {cascadePrompt.detail && <p>{cascadePrompt.detail}</p>}
+                      <p className="font-semibold">
+                        Replacing <span className="font-mono">{cascadePrompt.table}</span> will also permanently
+                        delete all data in these tables, for ALL users:
+                      </p>
+                      <ul className="list-disc pl-5 font-mono">
+                        {cascadePrompt.dependentTables.map(t => <li key={t}>{t}</li>)}
+                      </ul>
+                    </div>
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={() => submitPsvImport(cascadePrompt.file, cascadePrompt.table, true)}
+                        className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-loss text-white text-xs font-semibold disabled:opacity-50"
+                      >
+                        {importing && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        Delete these tables too and import
+                      </button>
+                      <button
+                        type="button"
+                        disabled={importing}
+                        onClick={() => setCascadePrompt(null)}
+                        className="px-3 py-1.5 rounded-lg border border-border/50 text-ink-secondary text-xs font-semibold disabled:opacity-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
                   </div>
                 )}
 

@@ -66,6 +66,7 @@
   <a href="#weekly-review">Weekly Review</a>
   <a href="#analytics">Analytics</a>
   <a href="#ai">AI Copilot</a>
+  <a href="#financial-plan">Financial Plan</a>
   <a href="#settings">Settings &amp; Admin</a>
   <h2>Operations</h2>
   <a href="#docker">Docker &amp; Deployment</a>
@@ -840,6 +841,11 @@ Response:
     <tr><td><code>/settings/backup</code></td><td><code>(dashboard)/settings/backup/page.tsx</code></td><td>Admin-only full-database backup / restore + per-table PSV export/import. See docs: Backup &amp; Restore.</td></tr>
     <tr><td><code>/tracking/analysis</code></td><td><code>(dashboard)/tracking/analysis/page.tsx</code></td><td>Financial Tracker — Analysis: a read-only exploration of the tracked net-worth data (trend, composition, delta-trend charts, a drill-scoped tabular readout, and a client-side CSV export). Built entirely in the browser from the existing Tracking balance-grid response; adds no endpoint or schema. 4th sub-link in the Tracking sidebar accordion. See docs: Financial Tracker → Analysis View.</td></tr>
     <tr><td><code>/tracking/settings/item-types</code></td><td><code>(dashboard)/tracking/settings/item-types/page.tsx</code></td><td><strong>Admin-only</strong> (wrapped in <code>&lt;RoleGuard roles={['admin']}&gt;</code> + client redirect for non-admins). Financial Tracker — <strong>Item Types</strong> management (Configurable Item Types / ADR-027): add / rename / reorder / archive / delete the tracking-item types that feed every item's Type picker. Type <em>behaviours</em> ("capabilities" — counts-as-Property, bond register) are fixed in code; only the label list is editable. Backed by <code>GET/POST/PUT/DELETE /api/v1/tracking/item-types</code>. See docs: Financial Tracker → Functional Spec §17.</td></tr>
+    <tr><td><code>/financial-plan</code></td><td><code>(dashboard)/financial-plan/page.tsx</code></td><td>Redirects to <code>/financial-plan/plans</code>.</td></tr>
+    <tr><td><code>/financial-plan/plans</code></td><td><code>(dashboard)/financial-plan/plans/page.tsx</code></td><td>Personal Financial Plan (ADR-028): list, create, copy and delete retirement / financial plans.</td></tr>
+    <tr><td><code>/financial-plan/plans/[planId]?tab=</code></td><td><code>(dashboard)/financial-plan/plans/[planId]/page.tsx</code></td><td>Five-tab plan workspace (assumptions, assets &amp; liabilities, income &amp; expenses, projection, scenarios &amp; compare). Non-UUID ids show &ldquo;Plan not found&rdquo; without an API call.</td></tr>
+    <tr><td><code>/financial-plan/profile</code></td><td><code>(dashboard)/financial-plan/profile/page.tsx</code></td><td>Personal Facts: date of birth (required for any projection).</td></tr>
+    <tr><td><code>/financial-plan/expenses</code></td><td><code>(dashboard)/financial-plan/expenses/page.tsx</code></td><td>Future-expense library (templates reused by plans).</td></tr>
   </table>
 
   <h2>State management</h2>
@@ -1404,6 +1410,63 @@ Response:
 
   <h2>Documents viewer (<code>/settings/documents</code>)</h2>
   <p>Built-in documentation viewer. Fetches the doc tree manifest from <code>GET /api/v1/docs-content/manifest</code> and renders individual Markdown or HTML files served by <code>GET /api/v1/docs-content/file?path=</code>. HTML files (like this guide) are rendered inside a sandboxed <code>&lt;iframe&gt;</code>.</p>
+</section>
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<section id="financial-plan">
+  <h1>Personal Financial Plan</h1>
+
+  <h2>Overview</h2>
+  <p>
+    A retirement / financial-planning module (ADR-028). Each user can build several independent plans that combine
+    their Financial Tracker balances (live or frozen), manually entered assets and liabilities, income
+    streams, and a library of future expenses; project cash flow and balances year by year to a chosen lifespan age;
+    explore what-if <em>scenarios</em>; compare them; and use <em>solvers</em> that find the retirement age, extra savings,
+    extra income, sustainable retirement income or required return that makes a plan work. Results are illustrative
+    only (no tax modelling) and are recomputed on demand &mdash; never stored.
+  </p>
+  <div class="callout warn">Illustrative projections only, not financial advice. A date of birth (Personal Facts) is required before any projection.</div>
+
+  <h2>Where it lives</h2>
+  <ul>
+    <li><strong>Backend:</strong> a module of the <code>tracking-backend</code> service &mdash; routes under <code>/api/v1/tracking/financial-plan</code> (42 endpoints), tables prefixed <code>fp_</code> (8), a pure Decimal projection engine in <code>app/engine</code>. No new container.</li>
+    <li><strong>Frontend:</strong> sidebar accordion <strong>Financial Plan</strong> (Plans, Personal Facts, Future Expenses); code in <code>src/app/(dashboard)/financial-plan</code>, <code>src/components/financial-plan</code>, <code>src/services/financialPlan.ts</code>, <code>src/hooks/useFinancialPlan.ts</code>.</li>
+    <li><strong>Proxy:</strong> unchanged &mdash; <code>/api/proxy/api/v1/tracking/financial-plan/*</code> is already routed to <code>tracking-backend</code>.</li>
+  </ul>
+
+  <h2>Using it</h2>
+  <ol>
+    <li>Open <strong>Financial Plan &rarr; Personal Facts</strong> and save your date of birth.</li>
+    <li>Optionally add reusable future expenses under <strong>Future Expenses</strong> (education, travel, &hellip;).</li>
+    <li>Create a plan under <strong>Plans</strong> (retirement age, lifespan, inflation, return, living expense, retirement spending target).</li>
+    <li>In <em>Assets &amp; Liabilities</em> import a Financial Tracker set (live or frozen) and/or add manual items; review the item-type rules (Property is excluded by default).</li>
+    <li>In <em>Income &amp; Expenses</em> add income streams and snapshot library expenses into the plan.</li>
+    <li>Open <em>Projection</em> for the verdict (does the money last?), required capital, funded ratio and year table; toggle real / nominal.</li>
+    <li>In <em>Scenarios &amp; Compare</em> save what-ifs, compare up to five against the base, and run a solver.</li>
+  </ol>
+
+  <h2>Key rules</h2>
+  <ul>
+    <li>All inputs are in today's money; rates are percent in the UI and decimal fractions on the wire.</li>
+    <li>Plans are fully independent; editing, copying or deleting one never affects another. Foreign ids always return 404.</li>
+    <li>Caps: 50 plans/user; per plan 200 items, 20 income streams, 100 expenses, 20 scenarios; compare up to 5 scenarios. Rate limits per user per minute: projection 120, compare 30, solve 30.</li>
+    <li>Backups include the <code>fp_*</code> tables automatically and therefore every user's date of birth and plans in plaintext; per-table replace of a table with dependents needs an explicit cascade acknowledgement.</li>
+  </ul>
+
+  <h2>Deployment note</h2>
+  <p>
+    Apply migration <code>a1fe2b3c4d5f</code> with <code>alembic upgrade head</code> in <code>tracking-backend</code> (the service does not auto-migrate),
+    rebuild the <code>tracking-backend</code>, <code>backend</code> and <code>frontend</code> images, and make sure <code>frontend/public</code> exists before the frontend build.
+    Rollback: redeploy the previous images; the guarded downgrade needs <code>ALLOW_FP_DOWNGRADE_DATA_LOSS=true</code> and deletes all plan data.
+  </p>
+
+  <h2>Detailed documentation</h2>
+  <ul>
+    <li><a href="22-financial-plan/FUNCTIONAL.html">Functional specification</a></li>
+    <li><a href="22-financial-plan/TECHNICAL.html">Technical design</a> (engine algorithm, solvers, override model, data model, security, testing, operations)</li>
+    <li><a href="22-financial-plan/ADR-028-personal-financial-plan.html">ADR-028</a></li>
+    <li><a href="02-infrastructure/API-FINANCIAL-PLAN.html">API reference</a> &middot; <a href="02-infrastructure/DATABASE.html">Database schema (&sect;6a)</a> &middot; <a href="14-migrations/TECHNICAL.html">Migrations (&sect;9.2)</a> &middot; <a href="19-backup-restore/TECHNICAL.html">Backup &amp; restore</a></li>
+  </ul>
 </section>
 
 <!-- ═══════════════════════════════════════════════════════════ -->

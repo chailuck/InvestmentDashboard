@@ -45,6 +45,27 @@ __all__ = [
 ]
 
 
+def fk_dependents(target: str, edges: list[tuple[str, str]]) -> list[str]:
+    """Transitive set of tables whose rows ``TRUNCATE <target> CASCADE`` removes.
+
+    ``edges`` are ``(child, parent)`` FK pairs. ``TRUNCATE ... CASCADE`` follows
+    every FK reference regardless of ``ON DELETE`` action, so this walks
+    child-ward transitively. The target itself is excluded; result is sorted.
+    """
+    children: dict[str, set[str]] = defaultdict(set)
+    for child, parent in edges:
+        children[parent].add(child)
+    seen: set[str] = set()
+    stack = [target]
+    while stack:
+        cur = stack.pop()
+        for ch in children.get(cur, ()):
+            if ch != target and ch not in seen:
+                seen.add(ch)
+                stack.append(ch)
+    return sorted(seen)
+
+
 def toposort(tables: list[str], edges: list[tuple[str, str]]) -> list[str]:
     """Kahn topological sort producing an FK-safe INSERT order.
 

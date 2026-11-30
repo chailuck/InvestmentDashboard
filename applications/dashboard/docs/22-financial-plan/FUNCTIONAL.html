@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal Financial Plan — Functional Specification — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 900px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .2rem }
+a { color: #58a6ff }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.5 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.get { background: #1a3a2a; color: #3fb950 } .post { background: #1f3d6b; color: #58a6ff } .put { background: #3a2e0a; color: #d29922 } .del { background: #3a0f0f; color: #f85149 }
+.callout, .obj { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn, .err { border-left: 3px solid #d29922; background: rgba(58,46,10,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.tip, .tip { border-left: 3px solid #3fb950; background: rgba(26,58,42,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>Personal Financial Plan — Functional Specification</h1>
+
+<p><strong>Version:</strong> 1.0 &nbsp;|&nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp;|&nbsp; <strong>Status:</strong> implemented on branch <code>Financial-plan</code> (uncommitted at time of writing) &nbsp;|&nbsp; <strong>ADR:</strong> <a href="ADR-028-personal-financial-plan.html">ADR-028</a> &nbsp;|&nbsp; <strong>Audience:</strong> product owner, QA, support, and any AI asked to rebuild the module</p>
+
+<div class="callout">Companion documents: <a href="TECHNICAL.html">TECHNICAL.html</a> (engine, data model, security, operations), <a href="../02-infrastructure/API-FINANCIAL-PLAN.html">API-FINANCIAL-PLAN.html</a> (every endpoint), <a href="ADR-028-personal-financial-plan.html">ADR-028</a>. The module reads (never writes) the Financial Tracker data described in <a href="../18-financial-tracker/FUNCTIONAL.html">18-financial-tracker/FUNCTIONAL.html</a>.</div>
+
+<div class="callout warn"><strong>Not financial advice.</strong> Every result view shows the fixed disclaimer: <em>"Illustrative projections only, not financial advice. Based on your assumptions; returns are not guaranteed; no tax modelling."</em> The text is non-dismissable (component <code>DisclaimerBanner</code>).</div>
+
+<h2>1. Purpose and scope</h2>
+<p>The <strong>Personal Financial Plan</strong> module lets a signed-in user build one or more independent <em>retirement / financial plans</em>. Each plan combines the user's tracked balances (from the Financial Tracker), manually entered assets and liabilities, income streams, and a library of future one-off or recurring expenses, then projects cash flow and balances year by year from today's age to a chosen lifespan age. The user can ask "will my money last?", change assumptions as <em>what-if scenarios</em>, compare scenarios side by side, and use <em>solvers</em> that find the value of one lever (retirement age, extra savings, extra income, sustainable retirement income, required investment return) that makes the plan work.</p>
+<h3>1.1 In scope</h3>
+<ul>
+  <li>Personal facts: date of birth (DOB) only.</li>
+  <li>A per-user <strong>library of future expenses</strong> (templates) and per-plan <strong>snapshot copies</strong> of those expenses.</li>
+  <li>Plans: assumptions, target retirement income, assets and liabilities (manual or linked live/frozen to a Financial Tracker set), include/exclude rules by item type, income streams, future expenses, scenarios.</li>
+  <li>Year-by-year projection in <em>real</em> (today's money) and <em>nominal</em> terms; required-capital and funded-ratio indicators; depletion age.</li>
+  <li>Scenario comparison (base plus up to 5 scenarios) and five one-click solvers.</li>
+  <li>Plan copy (deep copy), multi-plan independence.</li>
+</ul>
+<h3>1.2 Out of scope (explicitly)</h3>
+<ul>
+  <li>Tax modelling, social-security/pension rules, Monte Carlo / sequence-of-returns risk, glide paths. The model is deterministic with fixed rates per item.</li>
+  <li>Currency other than THB (display only; no FX).</li>
+  <li>Storing projection results (they are recomputed on demand; nothing is persisted).</li>
+  <li>Editing DOB in <em>My Profile</em> (DOB lives on the Personal Facts page of this module, not on the user account).</li>
+  <li>Copying plan data when a user is cloned by the admin user-clone service (same accepted gap as the <code>ft_*</code> tables).</li>
+</ul>
+
+<h2>2. Actors and access</h2>
+<table>
+  <tr><th>Actor</th><th>Capability</th></tr>
+  <tr><td>Any authenticated user (any role)</td><td>Full use of their <strong>own</strong> plans, library, and DOB. There is no admin-only function in this module.</td></tr>
+  <tr><td>Another user</td><td>Cannot see, count or probe anyone else's data: every foreign or non-existent id returns the same <code>404</code> (see <a href="TECHNICAL.html#security">TECHNICAL §9</a>).</td></tr>
+  <tr><td>Admin (backup)</td><td>Backups of the whole database include all plan data and every user's DOB (see §10).</td></tr>
+</table>
+<p>Authentication is the existing JWT issued by the main backend; the frontend reaches <code>tracking-backend</code> through the existing Next.js proxy at <code>/api/proxy/api/v1/tracking/financial-plan/*</code>.</p>
+
+<h2>3. Navigation (sidebar)</h2>
+<p>A new accordion group <strong>Financial Plan</strong> (icon <em>Target</em>) in the sidebar, open automatically when the path starts with <code>/financial-plan</code>:</p>
+<table>
+  <tr><th>Menu entry</th><th>Route</th><th>Purpose</th></tr>
+  <tr><td>Plans</td><td><code>/financial-plan/plans</code></td><td>Plan list: create, copy, delete, open. (<code>/financial-plan</code> redirects here.)</td></tr>
+  <tr><td>Plan workspace</td><td><code>/financial-plan/plans/{planId}?tab=…</code></td><td>Five-tab workspace (§5). Not in the menu; opened from the list. A non-UUID <code>planId</code> shows "Plan not found" without calling the API.</td></tr>
+  <tr><td>Personal Facts</td><td><code>/financial-plan/profile</code></td><td>Date of birth form; shows the derived current age.</td></tr>
+  <tr><td>Future Expenses</td><td><code>/financial-plan/expenses</code></td><td>The expense library (templates).</td></tr>
+</table>
+
+<h2>4. Prerequisite: date of birth</h2>
+<ol>
+  <li>On <strong>Personal Facts</strong> the user enters their DOB. The page shows the computed current age.</li>
+  <li>Rules: not in the future (<code>DOB_IN_FUTURE</code>), not before 1900-01-01 and not older than 110 years (<code>DOB_INVALID</code>). Clearing the DOB (saving empty) is allowed.</li>
+  <li>Without a DOB a projection, comparison or solve fails with <code>422 DOB_REQUIRED</code>. The UI maps that error to a banner linking to Personal Facts; the plan list shows the same prerequisite banner when DOB is missing.</li>
+  <li>The age is calculated on the as-of date in the <strong>Asia/Bangkok</strong> time zone. A 29 February birthday reaches its birthday on 1 March in non-leap years.</li>
+</ol>
+
+<h2>5. Plan workspace</h2>
+<p>The workspace has five tabs (keyboard accessible: arrow keys, Home, End; the active tab is stored in <code>?tab=</code>; default <code>assumptions</code>). The header shows the plan name and counts (assets/liabilities, income streams, future expenses, scenarios).</p>
+
+<h3>5.1 Tab "Assumptions &amp; Target" (<code>assumptions</code>)</h3>
+<table>
+  <tr><th>Field</th><th>Rule</th></tr>
+  <tr><td>Name</td><td>1&ndash;255 chars, unique per user (409 on clash).</td></tr>
+  <tr><td>Description</td><td>Optional, up to 5000 chars.</td></tr>
+  <tr><td>Retirement age / Lifespan age</td><td>Retirement 18&ndash;100, lifespan 30&ndash;120, and lifespan <strong>must be greater than</strong> retirement.</td></tr>
+  <tr><td>Inflation rate</td><td>&minus;5% to 30% per year (default 3%). The UI shows percent; the API uses fractions (0.03).</td></tr>
+  <tr><td>Default return rate</td><td>&minus;50% to 100% nominal per year (default 5%); used for assets with no own rate and for the savings pool.</td></tr>
+  <tr><td>Current living expense (monthly)</td><td>&ge; 0, today's money, applies <em>before</em> retirement.</td></tr>
+  <tr><td>Retirement expense mode</td><td><code>ratio</code> (default 70% of current living expense; ratio 0&ndash;5) or <code>amount</code> (fixed monthly amount, required when this mode is chosen &rarr; 400 otherwise).</td></tr>
+  <tr><td>Target monthly income (optional)</td><td>Explicit retirement spending target in today's money. <strong>Effective target</strong> = target if set; else the fixed amount (mode <code>amount</code>); else current living expense &times; ratio. The effective value is displayed.</td></tr>
+</table>
+<p>Saving sends the plan's <code>rowVersion</code>. If someone else (another tab or device) changed the plan first the API answers <code>409</code> and the UI shows "Plan changed elsewhere &ndash; reload" with a reload action (optimistic concurrency).</p>
+
+<h3>5.2 Tab "Assets &amp; Liabilities" (<code>assets</code>)</h3>
+<ul>
+  <li><strong>Manual items</strong> &mdash; kind <em>asset</em> (optional own return rate, liquid yes/no, withdrawal priority, item type) or <em>liability</em> (amount owed, annual interest rate, monthly payment <em>or</em> remaining term in months). A liability with neither payment nor term accrues interest only (balance grows; warning <code>LIABILITY_GROWING</code>).</li>
+  <li><strong>Import from a tracking set</strong> &mdash; a dialog chooses one of the user's Financial Tracker sets and a mode: <code>live</code> (follows the latest balance) or <code>frozen</code> (captures today's value). Every tracking item that has at least one populated balance becomes an <em>asset</em> row; items with no data are skipped; items already linked in this plan are skipped; exclusive tracking items are imported with "include" forced off. Items whose type has the <code>counts_as_property</code> capability are imported as <em>illiquid</em>. The import is all-or-nothing against the item cap (200).</li>
+  <li><strong>Value source badge</strong> on each row: <code>Live</code> (latest tracker balance, with the slot label such as <code>2026-Q3</code>), <code>Frozen</code> (snapshot with its slot), <code>Manual</code>, or <code>Cache</code> (the tracking link is broken or has no current value; the last known value is used).</li>
+  <li><strong>Freeze / Unfreeze</strong> a tracking-linked row: freeze copies the current live value into the plan; unfreeze returns to live values (refused with 409 if the link is broken). Manual rows cannot be frozen (400).</li>
+  <li><strong>Include toggle</strong> per row: a forced include/exclude overrides the type rule.</li>
+  <li><strong>Item type rules</strong> panel: per plan, per item type include/exclude. When a plan is created, one rule is seeded per active item type; types with the <code>counts_as_property</code> capability (Property) start <strong>excluded</strong> (capability-driven, so a renamed Property type is still excluded). A type without a rule is included.</li>
+  <li>Effective inclusion order: row override &rarr; type rule &rarr; included.</li>
+  <li>Editing a tracking-linked row never changes its amount (the tracker or a freeze owns it); deleting a plan row never deletes the tracking item.</li>
+  <li>Opening a plan (and the explicit refresh action) writes the latest live balance into each linked row's cache so a later broken link still has a value.</li>
+</ul>
+
+<h3>5.3 Tab "Income &amp; Expenses" (<code>income-expenses</code>)</h3>
+<p><strong>Income streams</strong> (max 20 per plan): name, monthly amount (today's money), start age (empty = from now), end mode <code>retirement</code> (default; follows the plan's retirement age, including scenarios that move it), <code>age</code> (requires an end age greater than the start age), or <code>lifespan</code>; real growth rate (&minus;50% to 50%, above inflation). A stream is active for ages in <code>[start age, end age)</code>.</p>
+<p><strong>Future expenses</strong> (max 100 per plan), each a <em>snapshot owned by the plan</em>:</p>
+<table>
+  <tr><th>Field</th><th>Rule</th></tr>
+  <tr><td>Name, category</td><td>Category: education, housing, health, travel, family, vehicle, other.</td></tr>
+  <tr><td>Amount</td><td>0 to 1e12, today's money, <em>per occurrence</em>.</td></tr>
+  <tr><td>Kind</td><td><code>one_time</code>: start year only, no end year, no frequency. <code>recurring</code>: <strong>end year required</strong> (&ge; start year) and a frequency.</td></tr>
+  <tr><td>Frequency</td><td><code>monthly</code> (&times;12 per year), <code>quarterly</code> (&times;4), <code>annual</code>, <code>every_n_years</code> (interval 2&ndash;50; occurs when <code>(year &minus; startYear) mod n = 0</code>).</td></tr>
+  <tr><td>Real growth rate</td><td>&minus;50% to 50% above inflation.</td></tr>
+  <tr><td>Enabled</td><td>Temporarily exclude an expense without deleting it.</td></tr>
+</table>
+<ul>
+  <li><strong>Add from library</strong> creates a snapshot linked to its template (<code>sourceExpenseId</code>). A template can be snapshotted only once per plan (409 otherwise).</li>
+  <li><strong>Out of sync</strong> indicator when the template changed after the snapshot was synced. <strong>Re-sync</strong> (explicit confirm) overwrites the snapshot from the template; it fails with 400 if the expense has no source and 404 if the template has been deleted.</li>
+  <li><strong>Copy from another plan</strong> copies chosen (or all) expenses from a different plan of the same user; duplicates by source template are skipped.</li>
+  <li>Editing or deleting a library template never changes a plan's snapshots.</li>
+</ul>
+
+<h3>5.4 Tab "Projection" (<code>projection</code>)</h3>
+<ul>
+  <li>Runs the projection automatically when the tab opens (client cache 30 s; edits made in the workspace invalidate it). No per-keystroke trigger, so no debounce is needed.</li>
+  <li><strong>Summary tiles</strong>: meets target (yes/no), depletion age, effective target income, required capital at retirement, projected capital at retirement, funded ratio, shortfall/surplus, ending balance, blended return rate, net worth now, total unmet need.</li>
+  <li><strong>Real / Nominal toggle</strong> (a UI preference stored locally; no financial data is stored in the browser). Real = nominal divided by the cumulative inflation deflator.</li>
+  <li><strong>Chart</strong> (in-house SVG): assets and net worth by age, markers at retirement age and depletion age, required-capital reference; arrow-key cursor and a live readout; <code>role="img"</code> with a text summary; the year table below is the textual alternative.</li>
+  <li><strong>Year table</strong>: income, living expense, future expenses, liability payments, net cash flow, withdrawals, unmet need, assets, liabilities, net worth.</li>
+  <li><strong>Warning callouts</strong> (§8) and the always-visible disclaimer.</li>
+</ul>
+
+<h3>5.5 Tab "Scenarios &amp; Compare" (<code>scenarios</code>)</h3>
+<ul>
+  <li><strong>Scenarios</strong> (max 20 per plan) are named, partial sets of overrides; the plan itself is never changed. The scenario editor has four sections: <em>Retirement timing</em> (retirement age), <em>Cash flow</em> (extra monthly savings, income increase amount <em>or</em> percent, living-expense reduction percent, one-off debt paydown, extra monthly debt payment), <em>Retirement income</em> (target amount <em>or</em> reduction percent), <em>Investment returns</em> (uniform return shift, replacement default return, per-asset returns). A live preview shows the scenario result before saving. The full model is in <a href="TECHNICAL.html#overrides">TECHNICAL §6</a>.</li>
+  <li><strong>Compare</strong>: the base plan plus up to 5 saved scenarios; runs are chosen with checkboxes, one line per run on shared axes, and a table of differences versus base (retirement age, depletion-age change, funded-ratio change, real shortfall change, required-capital change, ending-balance change). All runs use the same as-of date and the same resolved balances, so differences come only from the overrides.</li>
+  <li><strong>Solver panel</strong> &mdash; pick a lever and press the button (solvers never run automatically):
+    <table>
+      <tr><th>Lever</th><th>Answers the question</th><th>Unit</th></tr>
+      <tr><td><code>retirement_age</code></td><td>What is the earliest age I can retire and still not run out?</td><td>age</td></tr>
+      <tr><td><code>extra_monthly_savings</code></td><td>How much extra must I save per month until retirement?</td><td>THB / month</td></tr>
+      <tr><td><code>income_increase</code></td><td>How much extra income per month until retirement is needed?</td><td>THB / month</td></tr>
+      <tr><td><code>max_sustainable_income</code></td><td>What is the highest monthly income I can spend in retirement?</td><td>THB / month</td></tr>
+      <tr><td><code>required_return</code></td><td>What blended investment return do I need?</td><td>rate (fraction)</td></tr>
+    </table>
+    Results: <em>solved</em> (value, plus a confirmation summary showing the plan meets its target at that value), <em>already met</em> (the plan already works), or <em>unreachable</em> (the closest value tried and how much need remains unmet, or a reason such as <code>obligations_exceed_assets</code>, <code>cap_reached</code>, <code>timeout</code>). The result can optionally be saved as a new scenario (<code>saveAsScenario</code>); if saving is impossible the answer is still returned with a <code>SCENARIO_NOT_SAVED</code> warning.</li>
+</ul>
+
+<h2>6. Plan list</h2>
+<ul>
+  <li>List of plans (name, retirement/lifespan age, last updated) with actions open, copy, delete.</li>
+  <li><strong>Create</strong>: form identical to §5.1. Max 50 plans per user (409 "Plan limit reached").</li>
+  <li><strong>Copy</strong>: deep copy of assumptions, type rules, assets/liabilities (same tracking links; frozen items stay frozen), income streams, future expenses and (optionally) scenarios whose item references are remapped to the new rows. Default name <code>"&lt;name&gt; (copy)"</code> with a numeric suffix on clash; an explicit clashing name returns 409. The button is disabled while pending (each call creates a plan).</li>
+  <li><strong>Delete</strong>: requires typing the plan name; cascades to every child row; other plans and the Financial Tracker are untouched.</li>
+</ul>
+
+<h2>7. Future-expense library</h2>
+<p>CRUD page for templates (max 200 per user, unique name per user, paged; the API also supports a name filter <code>q</code>). Templates use the same fields as plan expenses (without <em>enabled</em>). Deleting a template leaves plan snapshots intact (their <code>sourceExpenseId</code> becomes empty).</p>
+
+<h2>8. Warnings and messages</h2>
+<table>
+  <tr><th>Code</th><th>Shown when</th><th>User-facing text (frontend)</th></tr>
+  <tr><td><code>ALREADY_RETIRED</code></td><td>Retirement age is <strong>below</strong> the current age (equal is not retired yet)</td><td>You are already at or past the retirement age; the plan starts in the retirement phase.</td></tr>
+  <tr><td><code>NO_ASSETS</code></td><td>Included assets total 0</td><td>The plan has no included assets, so nothing is available to fund retirement.</td></tr>
+  <tr><td><code>LIABILITY_GROWING</code></td><td>A liability payment is lower than its interest</td><td>A liability payment is lower than its interest, so the balance is growing.</td></tr>
+  <tr><td><code>LINK_BROKEN</code></td><td>A linked tracking item was deleted</td><td>A linked tracking item no longer exists; its last known value is being used.</td></tr>
+  <tr><td><code>NO_TRACKING_DATA</code></td><td>A linked item has no recorded balance</td><td>...treated as zero until you add an update.</td></tr>
+  <tr><td><code>SCENARIO_ITEM_MISSING</code></td><td>A saved scenario references a deleted plan item (also flagged on the scenario list as <code>hasMissingItemRefs</code>)</td><td>A scenario refers to an asset or liability that no longer exists; that override was ignored.</td></tr>
+  <tr><td><code>RETURN_IMPLAUSIBLE</code></td><td>Solved required return above 12%</td><td>The required return is unrealistically high; treat this result with caution.</td></tr>
+  <tr><td><code>SCENARIO_NOT_SAVED</code></td><td>Solver succeeded but the solution cannot be stored as a scenario (HTTP 200, <code>savedScenarioId</code> null)</td><td>The solution was found but could not be saved as a scenario because it falls outside the valid range.</td></tr>
+</table>
+
+<h2>9. Business rules summary</h2>
+<ul>
+  <li>All user inputs are in <strong>today's money</strong>; inflation indexes them over time. Rates entered as percent in the UI are stored as fractions.</li>
+  <li>Plans are <strong>independent aggregates</strong>: editing, copying or deleting one never affects another (verified by isolation tests).</li>
+  <li>Live tracker balances make results change over time; every item shows its as-of slot, and freezing is available per item. Results are never stored, so no stale result can exist.</li>
+  <li>Caps per user: 50 plans, 200 templates; per plan: 200 items, 20 income streams, 100 expenses, 20 scenarios; compare up to 5 scenarios plus base. Over a cap &rarr; 409. All caps except the compare limit are configurable (<a href="TECHNICAL.html#ops">TECHNICAL §12</a>).</li>
+  <li>Rate limits (per user, per minute): projection 120, compare 30, solve 30; over the limit &rarr; 429 with <code>Retry-After: 60</code>. When the solver is saturated a solve returns 503 with <code>Retry-After: 5</code>.</li>
+  <li>Plan item types are read from the Financial Tracker's configurable item types (ADR-027); the module never edits Tracker data.</li>
+</ul>
+
+<h2>10. Privacy and data handling</h2>
+<ul>
+  <li>DOB is personal data (PII). It is returned only to its owner, never written to logs, error messages or projection responses (only the derived <code>currentAge</code>).</li>
+  <li>Logs contain identifiers, counts and durations only &mdash; never amounts, ages, DOB, names or override bodies.</li>
+  <li><strong>Backups</strong> (Settings &rarr; Backup) automatically include all <code>fp_*</code> tables, so every backup file contains every user's DOB and complete plans in <strong>plaintext</strong>. Protect backup files as sensitive data &mdash; see <a href="../19-backup-restore/FUNCTIONAL.html">19-backup-restore/FUNCTIONAL.html §6</a>.</li>
+  <li>Data is stored unencrypted at the application level, consistent with the rest of the repository; encryption at rest depends on host disk/volume encryption (see TECHNICAL §9.4).</li>
+</ul>
+
+<h2>11. Acceptance criteria (verified)</h2>
+<ol>
+  <li>A user can create a DOB, a library expense, a plan, import a tracking set, run a projection, create a scenario, solve a lever and compare &mdash; end to end.</li>
+  <li>User B receives <code>404</code> for every id owned by user A on every endpoint, and no row is written by a rejected call.</li>
+  <li>Hand-computed golden projections (TECHNICAL §5.6) match to 4 decimal places.</li>
+  <li>A <strong>Property</strong>-type tracked item is excluded by default but can be switched on by rule or per item.</li>
+  <li>Deleting a tracking item leaves the plan computable (warning <code>LINK_BROKEN</code>, cached value used).</li>
+  <li>Per-table backup replace of a table that plan tables depend on requires an explicit cascade acknowledgement (see <a href="../19-backup-restore/TECHNICAL.html">backup docs</a>).</li>
+</ol>
+
+<h2>12. Known limitations</h2>
+<ul>
+  <li>Simplified model (annual steps, fixed real withdrawal target, no tax, one rate per item, no sequence risk) &mdash; hence the disclaimer.</li>
+  <li><em>Required capital</em> uses a single blended rate and is <strong>indicative</strong>; the year-by-year simulation (<em>meets target</em>, depletion age) is authoritative.</li>
+  <li>User-clone does not copy plan data. Orphan plan rows remain if a user were hard-deleted (users are deactivated, not deleted).</li>
+  <li>The plan and template caps are checked before inserting without a parent row to lock, so two simultaneous creates could exceed the cap by one (see TECHNICAL §9.5).</li>
+</ul>
+
+</body>
+</html>

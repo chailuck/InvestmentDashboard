@@ -1340,5 +1340,14 @@ item cascades to remove the balance row.</code></pre>
 <p><strong>Risks.</strong> Backfill mis-map (mitigated: seed labels copied verbatim, hard abort guard, pre-migration <code>DISTINCT type</code> check in the runbook); lossy rollback once a custom type exists or a system label was renamed (documented; the downgrade is guarded and refuses rather than corrupting data); stale frontend cache after an admin edit (<code>staleTime</code> + explicit <code>invalidateQueries</code> on every mutation, including the balance-grid / analysis keys — acceptable eventual consistency for low-churn config); the admin boundary rejecting a legitimate user if an environment issues tokens without a <code>role</code> claim (verified: the main backend signs <code>role</code> into every access token; confirm at least one <code>admin</code> user per environment).</p>
 <p><strong>Rollback.</strong> Schema-only and lossless while no custom type exists and no system label was renamed (drop the FK + trigger + function, restore the CHECK, drop the two tables). Past that point the downgrade refuses (guarded), matching the <code>ea8407e31992</code> precedent.</p>
 
+<h2>18. Downstream consumer: Personal Financial Plan (ADR-028)</h2>
+<p>The Personal Financial Plan module (<code>fp_*</code> tables, <code>/api/v1/tracking/financial-plan</code>) lives in the same service and <strong>reads</strong> this module's data but never writes it. Dependencies to keep stable:</p>
+<ul>
+  <li><code>get_balance_grid</code> and <code>current_value_by_item</code> (dashboard balance grid) &mdash; the single definition of an item's "latest balance" (slot label <code>YYYY-Qn</code>); plan items resolve live values through them.</li>
+  <li><code>ft_tracking_set</code>, <code>ft_tracking_item</code> (incl. <code>exclusive</code>, <code>type_id</code>) and <code>ft_item_type</code> + the <code>counts_as_property</code> capability (ADR-027) &mdash; referenced by <code>fp_plan</code>, <code>fp_plan_item</code> and <code>fp_plan_item_type_rule</code> through foreign keys with <code>ON DELETE SET NULL</code> / <code>CASCADE</code>. Deleting a tracking item therefore never fails because of a plan; the plan row keeps a cached value and shows a <code>LINK_BROKEN</code> warning.</li>
+  <li>An admin per-table backup <em>replace</em> of any of these <code>ft_*</code> tables cascades into the <code>fp_*</code> tables (TRUNCATE ... CASCADE) and now requires <code>acknowledge_cascade=true</code>.</li>
+</ul>
+<p>See <a href="../22-financial-plan/TECHNICAL.html">22-financial-plan/TECHNICAL.html</a>.</p>
+
 </body>
 </html>

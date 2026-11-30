@@ -30,6 +30,15 @@ from app.models.tracking_item import TrackingItem  # noqa: F401
 from app.models.initial_investment_entry import InitialInvestmentEntry  # noqa: F401
 from app.models.bond import Bond  # noqa: F401
 from app.models.item_type import ItemType, ItemTypeCapability  # noqa: F401
+# Personal Financial Plan (ADR-028) - fp_* tables
+from app.models.fp_user_profile import FpUserProfile  # noqa: F401
+from app.models.fp_expense_template import FpExpenseTemplate  # noqa: F401
+from app.models.fp_plan import FpPlan  # noqa: F401
+from app.models.fp_plan_item_type_rule import FpPlanItemTypeRule  # noqa: F401
+from app.models.fp_plan_item import FpPlanItem  # noqa: F401
+from app.models.fp_plan_income_stream import FpPlanIncomeStream  # noqa: F401
+from app.models.fp_plan_expense import FpPlanExpense  # noqa: F401
+from app.models.fp_scenario import FpScenario  # noqa: F401
 
 # ── Alembic Config object ─────────────────────────────────────────────────────
 config = context.config

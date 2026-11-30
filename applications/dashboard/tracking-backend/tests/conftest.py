@@ -120,6 +120,14 @@ from app.models.tracking_item import TrackingItem  # noqa: F401,E402
 from app.models.tracking_set import TrackingSet  # noqa: F401,E402
 from app.models.update_tracking_list import UpdateTrackingList  # noqa: F401,E402
 from app.models.update_tracking_list_balance import UpdateTrackingListBalance  # noqa: F401,E402
+from app.models.fp_user_profile import FpUserProfile  # noqa: F401,E402
+from app.models.fp_expense_template import FpExpenseTemplate  # noqa: F401,E402
+from app.models.fp_plan import FpPlan  # noqa: F401,E402
+from app.models.fp_plan_item_type_rule import FpPlanItemTypeRule  # noqa: F401,E402
+from app.models.fp_plan_item import FpPlanItem  # noqa: F401,E402
+from app.models.fp_plan_income_stream import FpPlanIncomeStream  # noqa: F401,E402
+from app.models.fp_plan_expense import FpPlanExpense  # noqa: F401,E402
+from app.models.fp_scenario import FpScenario  # noqa: F401,E402
 from main import fastapi_app  # noqa: E402
 
 # ── Session-scoped event loop ────────────────────────────────────────────────
@@ -209,6 +217,8 @@ def fake_redis():
     fake.exists = AsyncMock(return_value=0)
     fake.ping = AsyncMock(return_value=True)
     fake.delete = AsyncMock(return_value=1)
+    # Financial-plan rate limiter (atomic Lua INCR+EXPIRE via EVAL). Default: always the first hit.
+    fake.eval = AsyncMock(return_value=1)
     return fake
 
 

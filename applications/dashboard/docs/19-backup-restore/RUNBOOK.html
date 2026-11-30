@@ -32,7 +32,7 @@ hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
 <body>
 <h1>Runbook: Database Backup &amp; Restore</h1>
 
-<p><strong>Version:</strong> 1.0 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-09-01 &nbsp;·&nbsp;
+<p><strong>Version:</strong> 1.1 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp;·&nbsp;
 <strong>Owner:</strong> Dashboard backend team &nbsp;·&nbsp;
 <strong>Estimated duration:</strong> backup &lt; 1 min; restore 1–5 min depending on data volume.</p>
 
@@ -157,6 +157,13 @@ docker exec inv_tracking_backend alembic upgrade head  # ft_* schema</code></pre
 <h2>5. Procedure — destructive restore (<code>replace_all</code>)</h2>
 <div class="callout warn">This <strong>permanently deletes</strong> the current contents of
 every covered table before reloading. Take a fresh backup first (§3).</div>
+<div class="callout warn"><strong>Financial Plan tables (<code>fp_*</code>).</strong> They are covered
+automatically. <code>replace_all</code> truncates each table present in the file with
+<code>CASCADE</code>; restoring a backup taken <strong>before</strong> the Financial Plan feature
+(no <code>fp_*</code> tables in the file) therefore also empties <code>fp_plan</code> and its child
+tables (via the <code>ft_*</code> tables it does restore). Check the file date against the feature
+deploy date (2026-12-01) and take a fresh backup first if plans must be kept. The backup file
+holds every user's date of birth and financial plans in plaintext &mdash; handle it as in §2.</div>
 <ol>
   <li>Take and download a current backup (§3) as a safety net.</li>
   <li><strong>Settings &rarr; Backup</strong> &rarr; <strong>Restore</strong> / <strong>Upload
@@ -192,6 +199,7 @@ curl -sS -X POST "https://&lt;host&gt;/api/v1/backup/restore/upload?mode=replace
     <tr><td><span class="badge red">400</span></td><td><code>urn:backup:error:unsupported-version</code></td><td>File's <code>version</code> is not <code>2.0</code> and not a known legacy value.</td><td>Use a backup produced by this build, or a genuine v1.0/1.1 file.</td></tr>
     <tr><td><span class="badge red">400</span></td><td><code>urn:backup:error:invalid-file</code></td><td>Not gzip/JSON, or missing the <code>tables</code> object.</td><td>File is corrupt or not a backup. Try another; re-download if the copy is bad.</td></tr>
     <tr><td><span class="badge red">400</span></td><td><code>urn:backup:error:invalid-filename</code></td><td>Path-traversal or malformed name on a <code>{filename}</code> route.</td><td>Use the name exactly as shown in <code>GET /backup/list</code>.</td></tr>
+    <tr><td><span class="badge red">409</span></td><td><code>urn:backup:error:cascade-ack-required</code></td><td>Per-table PSV <code>mode=replace</code> would also delete rows of dependent tables (<code>dependent_tables</code> in the body). <strong>Nothing written.</strong></td><td>Read the list. If intended, repeat with <code>acknowledge_cascade=true</code> (UI: <em>Delete these tables too and import</em>); otherwise cancel. Take a full backup first.</td></tr>
     <tr><td><span class="badge red">409</span></td><td><code>urn:backup:error:target-not-empty</code></td><td>Safe restore: one or more covered tables already hold data. <strong>Nothing written.</strong></td><td>Restore into an empty DB, or switch to <code>replace_all</code> (§5). Response lists <code>conflicting_tables</code>.</td></tr>
     <tr><td><span class="badge red">413</span></td><td><code>urn:backup:error:too-large</code></td><td>Uploaded backup exceeds <code>BACKUP_MAX_UNCOMPRESSED_BYTES</code> (200 MiB) decompressed.</td><td>Restore from a server-side stored file instead, or raise the limit env var and restart the backend.</td></tr>
     <tr><td><span class="badge red">422</span></td><td><code>urn:backup:error:unknown-column</code></td><td>The file has a column that does not exist in the live schema.</td><td>Schema/file mismatch. Align the schema (<code>alembic</code>) to the backup's era, or use a matching backup. Nothing written.</td></tr>
@@ -233,6 +241,8 @@ can be deleted at leisure.</p>
     <tr><td>Create hangs, then times out (~30 s)</td><td>Another create/restore holds <code>pg_advisory_xact_lock(917283641)</code>, or a long-running query; <code>statement_timeout</code> fired.</td><td>Wait for the other operation to finish and retry. Check <code>pg_stat_activity</code> for blockers.</td></tr>
     <tr><td>Restore reports <code>checksum_verification: mismatch</code></td><td>The backup file was modified after it was created.</td><td>The data may be tampered/corrupt. Prefer a different, intact backup. If you must use it, verify the affected tables manually after restore.</td></tr>
     <tr><td><code>schema_version_drift.match = false</code></td><td>Backup taken against a different migration head.</td><td>Run <code>alembic upgrade head</code> in the relevant service and re-test the app; or use a backup that matches the current schema.</td></tr>
+    <tr><td>Per-table replace returns <code>409 cascade-ack-required</code></td><td>The table has FK dependents (e.g. <code>ft_tracking_item</code> &rarr; <code>fp_plan_item</code>).</td><td>Review <code>dependent_tables</code>; acknowledge only if all of them should be emptied for all users, then re-import those tables from a full backup if needed.</td></tr>
+    <tr><td>Financial plans missing after a restore</td><td>A <code>replace_all</code> from a pre-2026-12-01 backup (no <code>fp_*</code> tables) cascaded into them, or a per-table replace was acknowledged.</td><td>Restore a backup taken after the feature, or the pre-restore backup; plans cannot be rebuilt from the older file.</td></tr>
     <tr><td>Legacy banner + tables missing</td><td>Restored a pre-2.0 backup that predates some tables.</td><td>Expected. Load the missing tables separately (PSV) if you have the data.</td></tr>
     <tr><td><code>413</code> on Upload &amp; Restore</td><td>Decompressed file &gt; 200 MiB.</td><td>Use a server-side stored file, or raise <code>BACKUP_MAX_UNCOMPRESSED_BYTES</code> and restart the backend.</td></tr>
     <tr><td>Stored list shows <code>version: "unknown"</code> for a file</td><td>That <code>.json.gz</code> is corrupt / truncated.</td><td>Delete it; it will not restore. Use another.</td></tr>

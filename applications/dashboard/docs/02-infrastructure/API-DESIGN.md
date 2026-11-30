@@ -121,6 +121,55 @@
 | DELETE | `/api/v1/weekly-scan/scans/{scan_id}/items/{symbol}` | Bearer | Remove a symbol from a scan |
 | GET | `/api/v1/weekly-scan/scans/{scan_id}/week-prices` | Bearer | Monday open + Friday close for all symbols in the scan |
 
+### Financial Plan (tracking-backend, ADR-028)
+
+Served by `tracking-backend` through the proxy path `/api/proxy/api/v1/tracking/financial-plan/...`. Owner-scoped (foreign ids return 404); money/rates are JSON numbers; errors use `{"detail": ...}` (engine preconditions: `{"detail": {"code","message"}}`). Full contract: `API-FINANCIAL-PLAN.html`.
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| GET | `/api/v1/tracking/financial-plan/profile` | Bearer | Get date of birth and current age |
+| PUT | `/api/v1/tracking/financial-plan/profile` | Bearer | Set / clear date of birth |
+| GET | `/api/v1/tracking/financial-plan/expense-templates` | Bearer | List future-expense library (paged) |
+| POST | `/api/v1/tracking/financial-plan/expense-templates` | Bearer | Create template (201) |
+| GET | `/api/v1/tracking/financial-plan/expense-templates/{templateId}` | Bearer | Get template |
+| PUT | `/api/v1/tracking/financial-plan/expense-templates/{templateId}` | Bearer | Replace template |
+| DELETE | `/api/v1/tracking/financial-plan/expense-templates/{templateId}` | Bearer | Delete template (204) |
+| GET | `/api/v1/tracking/financial-plan/plans` | Bearer | List plans (paged) |
+| POST | `/api/v1/tracking/financial-plan/plans` | Bearer | Create plan (201) |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}` | Bearer | Plan detail (refreshes live-balance cache) |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}` | Bearer | Update plan (rowVersion; 409 if stale) |
+| DELETE | `/api/v1/tracking/financial-plan/plans/{planId}` | Bearer | Delete plan and children (204) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/copy` | Bearer | Deep-copy plan (201) |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/type-rules` | Bearer | Item-type include rules |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}/type-rules` | Bearer | Bulk upsert item-type rules |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/items` | Bearer | List assets/liabilities |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/items` | Bearer | Create manual item (201) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/items/import-tracking-set` | Bearer | Import a Financial Tracker set |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/items/refresh` | Bearer | Refresh live-balance cache |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}` | Bearer | Update item |
+| DELETE | `/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}` | Bearer | Delete item (204) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}/freeze` | Bearer | Freeze live value |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}/unfreeze` | Bearer | Return to live value |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/income-streams` | Bearer | List income streams |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/income-streams` | Bearer | Create income stream (201) |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}/income-streams/{streamId}` | Bearer | Update income stream |
+| DELETE | `/api/v1/tracking/financial-plan/plans/{planId}/income-streams/{streamId}` | Bearer | Delete income stream (204) |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/expenses` | Bearer | List plan expenses |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/expenses` | Bearer | Create plan expense (201) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/expenses/from-template` | Bearer | Snapshot a library template (201) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/expenses/copy-from-plan` | Bearer | Copy expenses from another plan |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}` | Bearer | Update plan expense |
+| DELETE | `/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}` | Bearer | Delete plan expense (204) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}/resync` | Bearer | Re-sync snapshot from template |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/projection` | Bearer | Run projection (read-only; 120/min) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/compare` | Bearer | Compare base + up to 5 scenarios (30/min) |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/scenarios` | Bearer | List scenarios |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/scenarios` | Bearer | Create scenario (201) |
+| GET | `/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}` | Bearer | Get scenario |
+| PUT | `/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}` | Bearer | Replace scenario |
+| DELETE | `/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}` | Bearer | Delete scenario (204) |
+| POST | `/api/v1/tracking/financial-plan/plans/{planId}/solve` | Bearer | Solve one lever (30/min) |
+
 ### Documentation
 
 | Method | Path | Auth | Description |

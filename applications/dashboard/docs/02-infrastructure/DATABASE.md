@@ -452,6 +452,39 @@ Full schema, indexes, constraints, and entity relationships for all 10 tables: `
 
 ---
 
+## 6a. Personal Financial Plan tables (`fp_*`, ADR-028)
+
+Eight further `tracking-backend`-owned tables added by Alembic revision `a1fe2b3c4d5f` (2026-12-01, **new chain head**, `down_revision = c2d3e4f5a6b7`). Purely additive: no existing table is altered, nothing is seeded. Conventions: `id` uuid PK default `uuid_generate_v4()`; `user_id` uuid NOT NULL (opaque JWT `sub`, **no FK to users**); `created_at`/`updated_at` timestamptz default `now()`; money numeric(19,4); rates numeric(9,6) as decimal fractions. No projection results are stored. Column-level detail: `22-financial-plan/TECHNICAL.html` section 3.
+
+| Table | Columns | Keys / constraints | Indexes |
+|---|---|---|---|
+| `fp_user_profile` | user_id uuid PK; date_of_birth date NULL; timestamps | ck_fp_user_profile_dob_min (>= 1900-01-01). One row per user. DOB is PII. | none |
+| `fp_expense_template` | identity cols + name varchar(255), category varchar(50), amount numeric(19,4), kind varchar(10), start_year smallint, end_year smallint NULL, frequency varchar(16) NULL, interval_years smallint NULL, real_growth_rate numeric(9,6), note text | uq_fp_expense_template_user_name (user_id,name); 8 CHECKs (category, amount, kind, start_year, end_year, frequency, interval_years, real_growth_rate); recurring requires end_year | ix_fp_expense_template_user_id |
+| `fp_plan` | identity cols + name, description, retirement_age, lifespan_age, inflation_rate, default_return_rate, current_living_expense_monthly, retirement_expense_mode, retirement_expense_ratio, retirement_expense_amount_monthly, target_monthly_income, tracking_set_id, row_version | uq_fp_plan_user_name; 10 CHECKs incl. lifespan_age > retirement_age; FK tracking_set_id -> ft_tracking_set ON DELETE SET NULL | ix_fp_plan_user_id |
+| `fp_plan_item_type_rule` | plan_id, item_type_id, user_id, included boolean | PK (plan_id,item_type_id); FK plan_id -> fp_plan CASCADE; FK item_type_id -> ft_item_type CASCADE | ix_fp_plan_item_type_rule_user_id |
+| `fp_plan_item` | identity cols + plan_id, kind, name, source, tracking_item_id, item_type_id, amount, is_frozen, frozen_as_of, live_cache_amount, live_cache_as_of, return_rate, interest_rate, monthly_payment, remaining_term_months, is_liquid, withdrawal_priority, include_override, order_index | FK plan_id CASCADE; FK tracking_item_id -> ft_tracking_item SET NULL; FK item_type_id -> ft_item_type SET NULL; 9 CHECKs incl. ck_fp_plan_item_rate_by_kind, ck_fp_plan_item_frozen_tracking_only | ix_fp_plan_item_plan (plan_id,order_index), ix_fp_plan_item_user_id, partial unique uq_fp_plan_item_plan_tracking (plan_id,tracking_item_id) WHERE tracking_item_id IS NOT NULL |
+| `fp_plan_income_stream` | identity cols + plan_id, name, amount_monthly, start_age, end_mode, end_age, real_growth_rate, order_index | FK plan_id CASCADE; 5 CHECKs (ck_fp_plan_income_*) | ix_fp_plan_income_stream_plan (plan_id,order_index), ix_fp_plan_income_stream_user_id |
+| `fp_plan_expense` | identity cols + the expense columns of fp_expense_template + plan_id, source_expense_id, enabled, synced_at | FK plan_id CASCADE; FK source_expense_id -> fp_expense_template SET NULL; same 8 expense CHECKs (prefix ck_fp_plan_expense_) | ix_fp_plan_expense_plan, ix_fp_plan_expense_user_id, partial unique uq_fp_plan_expense_plan_source (plan_id,source_expense_id) WHERE source_expense_id IS NOT NULL |
+| `fp_scenario` | identity cols + plan_id, name, description, overrides jsonb | FK plan_id CASCADE; uq_fp_scenario_plan_name (plan_id,name); ck_fp_scenario_overrides_object | ix_fp_scenario_plan, ix_fp_scenario_user_id |
+
+```
+fp_user_profile (user_id PK, 1 per user)
+fp_expense_template (user library)
+    └── fp_plan_expense.source_expense_id        [ON DELETE SET NULL]
+fp_plan (N per user)                              [tracking_set_id → ft_tracking_set.id  ON DELETE SET NULL]
+  ├── fp_plan_item (N)                            [plan_id → fp_plan.id  ON DELETE CASCADE]
+  │       [tracking_item_id → ft_tracking_item.id  ON DELETE SET NULL]  (partial unique per plan)
+  │       [item_type_id     → ft_item_type.id      ON DELETE SET NULL]
+  ├── fp_plan_item_type_rule (N)                  [plan_id → fp_plan.id CASCADE ; item_type_id → ft_item_type.id CASCADE]
+  ├── fp_plan_income_stream (N)                   [plan_id → fp_plan.id  ON DELETE CASCADE]
+  ├── fp_plan_expense (N)                         [plan_id → fp_plan.id  ON DELETE CASCADE]
+  └── fp_scenario (N)                             [plan_id → fp_plan.id  ON DELETE CASCADE]  (overrides JSONB references fp_plan_item ids, no FK)
+```
+
+Row caps (service-enforced, configurable via `FP_*`): 50 plans and 200 templates per user; per plan 200 items, 20 income streams, 100 expenses, 20 scenarios. **Backup:** all eight tables are discovered dynamically and covered automatically (section 8). A per-table `TRUNCATE ... CASCADE` of `ft_tracking_set`, `ft_tracking_item` or `ft_item_type` empties the dependent `fp_*` tables regardless of ON DELETE, so the backup endpoint requires `acknowledge_cascade=true`. **Migration downgrade** is guarded by `ALLOW_FP_DOWNGRADE_DATA_LOSS`.
+
+---
+
 ## 7. Migration History
 
 All Alembic migrations in chronological order. Run `alembic upgrade head` to apply all pending migrations.
@@ -493,7 +526,7 @@ snapshot's count.
 | Owner service | Covered tables (backed up and restorable) |
 |---|---|
 | `backend` (19 model tables) | `users`, `action_plans`, `purchase_plan_items`, `portfolio_plan_items`, `portfolios`, `holdings`, `investment_transactions`, `portfolio_cash_transactions`, `portfolio_positions_db`, `symbol_notes`, `dr_mappings`, `daily_performance`, `user_scan_configs`, `user_symbol_lists`, `weekly_scans`, `weekly_scan_items`, `pe_scan_results`, `weekly_reviews`, `weekly_review_items` |
-| `tracking-backend` (10 `ft_*` tables) | `ft_tracking_set`, `ft_category`, `ft_sub_category`, `ft_tracking_item`, `ft_initial_investment_entry`, `ft_update_tracking_list`, `ft_update_tracking_list_balance`, `ft_bond`, `ft_item_type`, `ft_item_type_capability` |
+| `tracking-backend` (10 `ft_*` tables + 8 `fp_*` tables) | `ft_tracking_set`, `ft_category`, `ft_sub_category`, `ft_tracking_item`, `ft_initial_investment_entry`, `ft_update_tracking_list`, `ft_update_tracking_list_balance`, `ft_bond`, `ft_item_type`, `ft_item_type_capability`; `fp_user_profile`, `fp_expense_template`, `fp_plan`, `fp_plan_item_type_rule`, `fp_plan_item`, `fp_plan_income_stream`, `fp_plan_expense`, `fp_scenario` (ADR-028, migration `a1fe2b3c4d5f`; contain every user's DOB and plan data in plaintext) |
 
 ### 8.2 Excluded tables
 

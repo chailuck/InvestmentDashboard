@@ -131,3 +131,43 @@ describe('Sidebar — Tracking navigation entry', () => {
     expect(links[3]).toHaveTextContent('Analysis')
   })
 })
+
+describe('Sidebar — Financial Plan navigation entry', () => {
+  it('renders a "Financial Plan" group positioned after "Tracking" and before "Analytics"', async () => {
+    render(<Sidebar {...defaultProps} />)
+    const nav = screen.getByRole('navigation')
+    await screen.findByText('Action Plan')
+
+    const text = nav.textContent!
+    const trackingIdx = text.indexOf('Tracking')
+    const fpIdx = text.indexOf('Financial Plan')
+    const analyticsIdx = text.indexOf('Analytics')
+    expect(fpIdx).toBeGreaterThan(trackingIdx)
+    expect(analyticsIdx).toBeGreaterThan(fpIdx)
+  })
+
+  it('hides the sublinks until the group is expanded', async () => {
+    render(<Sidebar {...defaultProps} />)
+    await screen.findByText('Action Plan')
+    expect(screen.queryByRole('link', { name: 'Personal Facts' })).not.toBeInTheDocument()
+  })
+
+  it('reveals Plans, Personal Facts and Future Expenses with the right hrefs, in order', async () => {
+    render(<Sidebar {...defaultProps} />)
+    await screen.findByText('Action Plan')
+
+    fireEvent.click(screen.getByRole('button', { name: /Financial Plan/i }))
+
+    const plans = await screen.findByRole('link', { name: 'Plans' })
+    expect(plans).toHaveAttribute('href', '/financial-plan/plans')
+    expect(screen.getByRole('link', { name: 'Personal Facts' })).toHaveAttribute('href', '/financial-plan/profile')
+    expect(screen.getByRole('link', { name: 'Future Expenses' })).toHaveAttribute('href', '/financial-plan/expenses')
+
+    const group = screen.getByRole('button', { name: /Financial Plan/i }).parentElement!
+    const links = group.querySelectorAll('a')
+    expect(links).toHaveLength(3)
+    expect(links[0]).toHaveTextContent('Plans')
+    expect(links[1]).toHaveTextContent('Personal Facts')
+    expect(links[2]).toHaveTextContent('Future Expenses')
+  })
+})

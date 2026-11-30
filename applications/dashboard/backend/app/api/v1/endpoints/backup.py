@@ -54,6 +54,7 @@ from app.database.session import get_db
 from app.models.user import User
 from app.schemas.backup import BackupTablesResponse, RestoreOptions
 from app.services.backup import (
+    fk_dependents as _fk_dependents,
     json_default_payload as _json_default,
     safe_ident as _safe_ident,
     table_checksum as _table_checksum,
@@ -240,7 +241,7 @@ def _schema_version_num(rows: list[dict] | None) -> str | None:
 
 
 def _owner_service(table: str) -> str:
-    return "tracking-backend" if table.startswith("ft_") else "backend"
+    return "tracking-backend" if table.startswith(("ft_", "fp_")) else "backend"
 
 
 # ── Bounded gzip decompression ─────────────────────────────────────────────
@@ -324,12 +325,18 @@ async def import_table_psv(
     file: Annotated[UploadFile, File()],
     mode: str = "append",              # append | replace  (query param)
     confirm: str | None = None,        # query param
+    acknowledge_cascade: bool = False,  # query param
 ) -> Any:
     """Import a PSV file into a table.
 
     ``mode=append`` upserts (``ON CONFLICT DO NOTHING``). ``mode=replace``
     truncates the table first and therefore requires
     ``?confirm=REPLACE <table>``.
+
+    ``TRUNCATE ... CASCADE`` also empties every table that (transitively)
+    references the target via a foreign key, irrespective of ``ON DELETE``
+    rules. If such dependent tables exist, ``mode=replace`` is refused with
+    409 (listing them) unless ``?acknowledge_cascade=true`` is also supplied.
     """
     instance = f"/api/v1/backup/import-table/{table}"
     if table in SCHEMA_VERSION_TABLES:
@@ -349,6 +356,18 @@ async def import_table_psv(
             400, "urn:backup:error:confirm-required",
             f"mode=replace requires confirm == 'REPLACE {table}'", instance, mode=mode,
         )
+
+    if mode == "replace" and not acknowledge_cascade:
+        dependents = _fk_dependents(table, await _fk_edges(db))
+        if dependents:
+            return problem(
+                409, "urn:backup:error:cascade-ack-required",
+                f"mode=replace on {table} would also delete all rows of dependent "
+                f"table(s): {', '.join(dependents)}. Re-submit with "
+                "acknowledge_cascade=true to proceed.",
+                instance, mode=mode, dependent_tables=dependents,
+                acknowledge_param="acknowledge_cascade",
+            )
 
     raw = (await file.read()).decode("utf-8")
     lines = [ln for ln in raw.splitlines() if ln.strip()]

@@ -56,6 +56,23 @@ class Settings(BaseSettings):
     # CORS
     cors_origins: list[str] = ["http://localhost:3000"]
 
+    # Personal Financial Plan module (ADR-028) — per-user caps and rate limits.
+    # All overridable through FP_* environment variables.
+    fp_max_plans: int = 50
+    fp_max_items_per_plan: int = 200
+    fp_max_streams_per_plan: int = 20
+    fp_max_expenses_per_plan: int = 100
+    fp_max_scenarios_per_plan: int = 20
+    fp_max_templates: int = 200
+    fp_max_compare_scenarios: int = 5
+    fp_solver_rate_per_min: int = 30
+    fp_compare_rate_per_min: int = 30
+    fp_projection_rate_per_min: int = 120
+    fp_solver_concurrency: int = 4
+    fp_solver_timeout_seconds: float = 10.0
+    # Max time a solve request may wait for a free solver slot before a 503.
+    fp_solver_queue_timeout_seconds: float = 3.0
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"

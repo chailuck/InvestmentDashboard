@@ -85,6 +85,7 @@ docker compose ps</code></pre>
   <tr><td>Frontend source (<code>frontend/src/**</code>, <code>package.json</code>)</td><td><code>docker compose build frontend &amp;&amp; docker compose up -d --no-deps frontend</code></td><td>~2 min build + ~10 s restart</td></tr>
   <tr><td>New npm package in <code>package.json</code></td><td><code>docker compose build frontend &amp;&amp; docker compose up -d --no-deps frontend</code></td><td>~3 min build + ~10 s restart</td></tr>
   <tr><td>Database migration (<code>alembic/versions/</code>)</td><td><code>docker exec inv_backend alembic upgrade head</code></td><td>Zero (online migration)</td></tr>
+  <tr><td><code>tracking-backend</code> migration (<code>tracking-backend/alembic/versions/</code>, e.g. Personal Financial Plan <code>a1fe2b3c4d5f</code>)</td><td>Applied out-of-band &mdash; the service does not auto-migrate: <code>alembic upgrade head</code> in <code>tracking-backend</code> (see &sect;15)</td><td>Zero (additive)</td></tr>
   <tr><td><code>docker-compose.yml</code> (service config)</td><td><code>docker compose up -d</code></td><td>Affected services restart</td></tr>
   <tr><td>Docs (<code>docs/**/*.html</code>)</td><td>None — docs are served from the backend volume mount</td><td>Zero</td></tr>
   <tr><td>Investment Excel source file</td><td>Click <strong>Refresh from Source</strong> in Settings → Portfolio, or <code>POST /api/v1/portfolio-tracker/refresh</code></td><td>Zero</td></tr>
@@ -344,6 +345,36 @@ known-working deployment path.</div>
 cd "D:\Documents\Pop\AI Agents\InvestmentDashboard"
 docker compose -f ci/docker-compose.jenkins.yml up -d
 # UI: http://127.0.0.1:8080 (localhost-only by design)</code></pre>
+
+<hr>
+
+<h2>15. Personal Financial Plan (ADR-028) &mdash; deployment and rollback</h2>
+<p>Summary of the deployment of the Personal Financial Plan module. The full runbook (preconditions, validation, rollback) is
+<a href="../22-financial-plan/TECHNICAL.html#deploy">22-financial-plan/TECHNICAL.html &sect;12.4</a>; module design in
+<a href="../22-financial-plan/TECHNICAL.html">TECHNICAL.html</a>.</p>
+<ol>
+  <li><strong>Pre-deploy backup.</strong> Full <code>pg_dump</code> of <code>investment_db</code> into <code>D:\Documents\Pop\AI Agents\db-backups\</code> (convention <code>investment_db_FULL_YYYYMMDD_&lt;label&gt;.dump</code>; the pre-feature dump is <code>investment_db_FULL_20261129_pre-financial-plan.dump</code>). Refresh it if older than a day.</li>
+  <li><strong><code>frontend/public</code> gotcha.</strong> Make sure <code>applications\dashboard\frontend\public</code> exists (<code>mkdir</code> if missing) before building the frontend image.</li>
+  <li><strong>Rebuild three images:</strong> <code>tracking-backend</code> (the module), <code>backend</code> (<code>backup.py</code> cascade guard), <code>frontend</code> (UI).</li>
+  <li><strong>Apply the migration out-of-band:</strong> <code>alembic upgrade head</code> in <code>tracking-backend</code> (<code>c2d3e4f5a6b7 &rarr; a1fe2b3c4d5f</code>). Additive; safe while the old app runs.</li>
+  <li><strong>Restart</strong> <code>tracking-backend</code>, then <code>backend</code>, then <code>frontend</code>; smoke-test <code>/api/v1/tracking/health/ready</code> and the Financial Plan menu.</li>
+</ol>
+<h3>New optional environment variables (tracking-backend)</h3>
+<table>
+  <tr><th>Variable</th><th>Default</th><th>Notes</th></tr>
+  <tr><td><code>FP_MAX_PLANS</code> / <code>FP_MAX_ITEMS_PER_PLAN</code> / <code>FP_MAX_STREAMS_PER_PLAN</code> / <code>FP_MAX_EXPENSES_PER_PLAN</code> / <code>FP_MAX_SCENARIOS_PER_PLAN</code> / <code>FP_MAX_TEMPLATES</code></td><td>50 / 200 / 20 / 100 / 20 / 200</td><td>Per-user and per-plan caps (409 when exceeded)</td></tr>
+  <tr><td><code>FP_PROJECTION_RATE_PER_MIN</code> / <code>FP_COMPARE_RATE_PER_MIN</code> / <code>FP_SOLVER_RATE_PER_MIN</code></td><td>120 / 30 / 30</td><td>Per-user request limits (429, Redis-backed, fail closed)</td></tr>
+  <tr><td><code>FP_SOLVER_CONCURRENCY</code> / <code>FP_SOLVER_TIMEOUT_SECONDS</code> / <code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code></td><td>4 / 10.0 / 3.0</td><td>Solver slots, compute budget, queue wait (503 + <code>Retry-After: 5</code>)</td></tr>
+  <tr><td><code>FP_MAX_COMPARE_SCENARIOS</code></td><td>5</td><td>Declared, not enforced (schema fixes the limit at 5)</td></tr>
+  <tr><td><code>ALLOW_FP_DOWNGRADE_DATA_LOSS</code></td><td>unset</td><td>Migration downgrade only; set to <code>true</code> to drop populated <code>fp_*</code> tables</td></tr>
+</table>
+<h3>Rollback</h3>
+<ul>
+  <li><strong>Preferred (no data loss):</strong> redeploy the previous <code>tracking-backend</code>, <code>backend</code> and <code>frontend</code> images. Old code ignores the additive <code>fp_*</code> tables.</li>
+  <li><strong>Remove the schema (deletes all plan data):</strong> <code>ALLOW_FP_DOWNGRADE_DATA_LOSS=true alembic downgrade c2d3e4f5a6b7</code> in <code>tracking-backend</code>; without the flag the downgrade refuses if any <code>fp_*</code> row exists.</li>
+  <li><strong>Worst case:</strong> restore <code>investment_db_FULL_20261129_pre-financial-plan.dump</code> (loses every change since the dump).</li>
+</ul>
+<p>Backup coverage of the new tables, the per-table replace cascade confirmation, and the plaintext/PII note: <a href="../19-backup-restore/TECHNICAL.html#fp-interaction">19-backup-restore/TECHNICAL.html &sect;5.5</a>.</p>
 
 </body>
 </html>

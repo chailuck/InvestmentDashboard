@@ -38,7 +38,8 @@
             { "id": "api-objective",         "label": "Objective Tab",     "file": "02-infrastructure/API-OBJECTIVE.html"         },
             { "id": "api-dr-mappings",       "label": "DR Mappings",       "file": "02-infrastructure/API-DR-MAPPINGS.html"       },
             { "id": "api-financial-tracker", "label": "Financial Tracker", "file": "02-infrastructure/API-FINANCIAL-TRACKER.html" },
-            { "id": "api-backup",           "label": "Backup & Restore",  "file": "02-infrastructure/API-BACKUP.html"           }
+            { "id": "api-backup",           "label": "Backup & Restore",  "file": "02-infrastructure/API-BACKUP.html"           },
+            { "id": "api-financial-plan",   "label": "Financial Plan",    "file": "02-infrastructure/API-FINANCIAL-PLAN.html"   }
           ]
         }
       ]
@@ -127,6 +128,16 @@
         { "id": "ft-analysis",   "label": "Analysis View",    "file": "18-financial-tracker/ANALYSIS.html" },
         { "id": "ft-api",        "label": "API Reference",    "file": "02-infrastructure/API-FINANCIAL-TRACKER.html" },
         { "id": "ft-item-type-config", "label": "Configurable Item Types — Design", "file": "20-item-type-config/DESIGN.html" }
+      ]
+    },
+    {
+      "id": "financial-plan",
+      "label": "Financial Plan",
+      "children": [
+        { "id": "fp-functional", "label": "Functional Spec",  "file": "22-financial-plan/FUNCTIONAL.html" },
+        { "id": "fp-technical",  "label": "Technical Design", "file": "22-financial-plan/TECHNICAL.html"  },
+        { "id": "fp-adr",        "label": "ADR-028: Financial Plan Module", "file": "22-financial-plan/ADR-028-personal-financial-plan.html" },
+        { "id": "fp-api",        "label": "API Reference",    "file": "02-infrastructure/API-FINANCIAL-PLAN.html" }
       ]
     },
     {

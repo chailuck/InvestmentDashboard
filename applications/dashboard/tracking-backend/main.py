@@ -19,6 +19,7 @@ from typing import AsyncIterator
 
 import structlog
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -26,6 +27,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from app.api.v1.router import v1_router
 from app.core.config import get_settings
 from app.core.logging import configure_logging, get_logger
+from app.core.validation import request_validation_handler
 from app.database.redis import close_redis, get_redis
 from app.database.session import engine
 
@@ -90,6 +92,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
 
+    app.add_exception_handler(RequestValidationError, request_validation_handler)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(RequestContextMiddleware)
 

@@ -336,6 +336,98 @@ describe('BackupPage — PSV replace guard', () => {
   })
 })
 
+describe('BackupPage — PSV replace cascade acknowledgement', () => {
+  const cascade409 = {
+    response: {
+      status: 409,
+      data: {
+        type: 'urn:backup:error:cascade-ack-required',
+        detail: 'mode=replace on users would also delete all rows of dependent table(s): fp_plan, ft_tracking_item.',
+        dependent_tables: ['fp_plan', 'ft_tracking_item'],
+        acknowledge_param: 'acknowledge_cascade',
+      },
+    },
+  }
+
+  async function startReplace(user: ReturnType<typeof userEvent.setup>) {
+    const view = render(<BackupPage />)
+    await openCoverageLoaded()
+    await user.click(screen.getByRole('button', { name: /Per-Table Export \/ Import/i }))
+    await user.selectOptions(await screen.findByLabelText('Mode:'), 'replace')
+    await user.type(screen.getByLabelText(/Type REPLACE users to confirm truncate/i), 'REPLACE users')
+    const fileInput = view.container.querySelector('input[type="file"][accept*=".psv"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [new File(['a|b\n1|2'], 'users.psv')] } })
+    return view
+  }
+
+  it('409 shows the warning with dependent tables; acknowledging re-submits with acknowledge_cascade=true', async () => {
+    const user = userEvent.setup()
+    mockedPost.mockRejectedValueOnce(cascade409).mockResolvedValueOnce({ data: { imported: 4 } })
+    await startReplace(user)
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(within(dialog).getByText(/also permanently delete all data in these tables, for ALL users/i)).toBeInTheDocument()
+    expect(within(dialog).getByText(/would also delete all rows of dependent/i)).toBeInTheDocument()
+    expect(within(dialog).getByText('fp_plan')).toBeInTheDocument()
+    expect(within(dialog).getByText('ft_tracking_item')).toBeInTheDocument()
+
+    // Never sent automatically: the only call so far carries no acknowledgement.
+    expect(mockedPost).toHaveBeenCalledTimes(1)
+    expect(mockedPost.mock.calls[0][0]).not.toContain('acknowledge_cascade')
+
+    await user.click(within(dialog).getByRole('button', { name: /Delete these tables too and import/i }))
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(2))
+    const [url] = mockedPost.mock.calls[1]
+    expect(url).toContain('mode=replace')
+    expect(url).toContain('confirm=REPLACE%20users')
+    expect(url).toContain('acknowledge_cascade=true')
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+    expect(await screen.findByText(/Restored 4 rows/i)).toBeInTheDocument()
+  })
+
+  it('Cancel dismisses the warning and sends nothing further', async () => {
+    const user = userEvent.setup()
+    mockedPost.mockRejectedValueOnce(cascade409)
+    await startReplace(user)
+
+    const dialog = await screen.findByRole('alertdialog')
+    await user.click(within(dialog).getByRole('button', { name: /^Cancel$/ }))
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    expect(mockedPost).toHaveBeenCalledTimes(1)
+  })
+
+  it('a 409 of another type is shown as a plain error, not the cascade dialog', async () => {
+    const user = userEvent.setup()
+    mockedPost.mockRejectedValueOnce({
+      response: { status: 409, data: { type: 'urn:other', detail: 'Something else' } },
+    })
+    await startReplace(user)
+    expect(await screen.findByText('Something else')).toBeInTheDocument()
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('leaf-table replace (no 409) never carries acknowledge_cascade', async () => {
+    const user = userEvent.setup()
+    mockedPost.mockResolvedValueOnce({ data: { imported: 3 } })
+    await startReplace(user)
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1))
+    expect(mockedPost.mock.calls[0][0]).not.toContain('acknowledge_cascade')
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('append mode never carries acknowledge_cascade', async () => {
+    const user = userEvent.setup()
+    mockedPost.mockResolvedValueOnce({ data: { imported: 2 } })
+    const { container } = render(<BackupPage />)
+    await openCoverageLoaded()
+    await user.click(screen.getByRole('button', { name: /Per-Table Export \/ Import/i }))
+    const fileInput = container.querySelector('input[type="file"][accept*=".psv"]') as HTMLInputElement
+    fireEvent.change(fileInput, { target: { files: [new File(['a|b\n1|2'], 'users.psv')] } })
+    await waitFor(() => expect(mockedPost).toHaveBeenCalledTimes(1))
+    expect(mockedPost.mock.calls[0][0]).toBe('/backup/import-table/users?mode=append')
+  })
+})
+
 // ---------------------------------------------------------------------------
 // ResultBox — extended diagnostics
 // ---------------------------------------------------------------------------

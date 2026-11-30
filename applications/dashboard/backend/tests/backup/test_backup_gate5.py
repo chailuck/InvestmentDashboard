@@ -498,7 +498,7 @@ async def test_psv_import_replace_with_confirm_truncates_then_loads(
     r = await admin_bk_client.post(
         f"{API}/import-table/ft_tracking_set",
         files=files,
-        params={"mode": "replace", "confirm": "REPLACE ft_tracking_set"},
+        params={"mode": "replace", "confirm": "REPLACE ft_tracking_set", "acknowledge_cascade": "true"},
     )
     assert r.status_code == 200, r.text
     assert r.json()["imported"] == 1

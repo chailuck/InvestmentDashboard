@@ -10,6 +10,7 @@ import {
   ChevronLeft, ChevronRight, LogOut, X, Users, ChevronDown, FileText, ClipboardList,
   ShoppingCart, Briefcase, ArrowUpRight, FlaskConical, HardDriveDownload, GitBranch, ScanLine, Search,
   RefreshCw, RefreshCcw, Activity, Wallet, FolderTree, Table2, LineChart,
+  Target, ListChecks, UserRound, Receipt,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/store/auth'
@@ -764,6 +765,7 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
   const [settingsOpen,  setSettingsOpen]  = useState(inSettingsSection)
   const [analyticsOpen, setAnalyticsOpen] = useState(pathname.startsWith('/analytics'))
   const [trackingOpen,  setTrackingOpen]  = useState(pathname.startsWith('/tracking'))
+  const [financialPlanOpen, setFinancialPlanOpen] = useState(pathname.startsWith('/financial-plan'))
 
   const { data: modeData } = useQuery({
     queryKey: ['portfolio-mode'],
@@ -895,6 +897,16 @@ export function Sidebar({ collapsed, onToggle, mobileOpen, onMobileClose }: Side
           <SubLink href="/tracking/updates" label="Updates" icon={RefreshCcw} />
           <SubLink href="/tracking/category" label="Category" icon={FolderTree} />
           <SubLink href="/tracking/analysis" label="Analysis" icon={LineChart} />
+        </AccordionGroup>
+        <AccordionGroup
+          label="Financial Plan" icon={Target}
+          active={pathname.startsWith('/financial-plan')}
+          open={financialPlanOpen}
+          onToggle={() => setFinancialPlanOpen(o => !o)}
+        >
+          <SubLink href="/financial-plan/plans" label="Plans" icon={ListChecks} />
+          <SubLink href="/financial-plan/profile" label="Personal Facts" icon={UserRound} />
+          <SubLink href="/financial-plan/expenses" label="Future Expenses" icon={Receipt} />
         </AccordionGroup>
         <AccordionGroup
           label="Analytics" icon={BarChart3}

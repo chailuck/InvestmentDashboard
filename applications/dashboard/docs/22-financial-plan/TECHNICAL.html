@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Personal Financial Plan — Technical Design — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 900px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .2rem }
+a { color: #58a6ff }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.5 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.get { background: #1a3a2a; color: #3fb950 } .post { background: #1f3d6b; color: #58a6ff } .put { background: #3a2e0a; color: #d29922 } .del { background: #3a0f0f; color: #f85149 }
+.callout, .obj { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn, .err { border-left: 3px solid #d29922; background: rgba(58,46,10,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.tip, .tip { border-left: 3px solid #3fb950; background: rgba(26,58,42,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>Personal Financial Plan — Technical Design</h1>
+
+<p><strong>Version:</strong> 1.0 &nbsp;|&nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp;|&nbsp; <strong>ADR:</strong> <a href="ADR-028-personal-financial-plan.html">ADR-028</a> &nbsp;|&nbsp; <strong>Service:</strong> <code>tracking-backend</code> (module) + <code>frontend</code> &nbsp;|&nbsp; <strong>Migration:</strong> <code>a1fe2b3c4d5f</code> (chain head) &nbsp;|&nbsp; <strong>Audience:</strong> developers, operators, security reviewers; detailed enough to rebuild the module from scratch</p>
+
+<!-- Changelog: 1.0 (2026-12-01) — initial documentation of the implemented module (SDLC Phase 6). Source of truth is the implementation on branch Financial-plan; where it differs from the original Phase-2 design the implementation is documented and the deviation is listed in §13. -->
+
+<div class="callout">Related: <a href="FUNCTIONAL.html">FUNCTIONAL.html</a> &middot; <a href="../02-infrastructure/API-FINANCIAL-PLAN.html">API-FINANCIAL-PLAN.html</a> &middot; <a href="../02-infrastructure/DATABASE.html">DATABASE.html §8</a> &middot; <a href="../14-migrations/TECHNICAL.html">14-migrations §9.2</a> &middot; <a href="../19-backup-restore/TECHNICAL.html">19-backup-restore</a> &middot; Tracker dependency: <a href="../18-financial-tracker/TECHNICAL.html">18-financial-tracker/TECHNICAL.html</a>.</div>
+
+<hr>
+
+<h2 id="architecture">1. Architecture and placement</h2>
+<p>The module is a <strong>new package inside the existing <code>tracking-backend</code> FastAPI service</strong> (the Financial Tracker bounded context). It adds eight <code>fp_*</code> tables, one Alembic revision, a pure-Python projection engine, services, and a router group mounted at <code>/api/v1/tracking/financial-plan</code>. No new container, no proxy or compose change (the Next.js proxy already forwards <code>api/v1/tracking/*</code>). The main <code>backend</code> is touched only by the backup-restore cascade guard (§9.6).</p>
+<pre><code>Browser (Next.js 14, app/(dashboard)/financial-plan/*)
+   |  TanStack Query hooks (hooks/useFinancialPlan.ts) -> services/financialPlan.ts -> apiClient
+   v
+Next.js proxy  /api/proxy/api/v1/tracking/financial-plan/*   (unchanged)
+   v
+tracking-backend (FastAPI, port 8001, prefix /api/v1/tracking)
+ +---------------------------------------------------------------------------+
+ | api/v1/endpoints/financial_plan/*.py   thin routers (auth, parse, call)    |
+ |    profile  expense_templates  plans  items  income_streams  plan_expenses |
+ |    projection(+compare)  scenarios  solve   deps.py (UserId, DB, rate_limited)|
+ | schemas/financial_plan/*.py        Pydantic v2 (camelCase, extra="forbid") |
+ | services/financial_plan/                                                   |
+ |    ownership  plan_service  item_service  asset_resolver  stream_service   |
+ |    expense_service  profile_service  scenario_service  input_builder       |
+ |    projection_service  solver_service  rate_limit  errors  common           |
+ | engine/  PURE python (no DB / FastAPI / structlog / settings imports)      |
+ |    models  age  projection  overrides  solvers                             |
+ | models/fp_*.py   SQLAlchemy models on the shared Base                      |
+ +---------------------------------------------------------------------------+
+   v asyncpg                                    ^ Redis (rate-limit counters)
+ PostgreSQL investment_db:  fp_* (owned)  |  ft_tracking_set / ft_tracking_item /
+                            ft_update_tracking_list_balance / ft_item_type* (read-only)</code></pre>
+<h3>1.1 Why in tracking-backend</h3>
+<ul>
+  <li>The plan must read the tracker's latest balances with <em>exactly</em> the Tracking dashboard's "latest balance" semantics. In-process reuse of <code>get_balance_grid</code> and <code>current_value_by_item</code> avoids a second implementation and a service-to-service call.</li>
+  <li>Same auth dependency (<code>get_current_user_id</code>), same DB session factory, same Alembic chain (<code>ft_alembic_version</code>).</li>
+  <li>Rejected: a separate service (would need <code>ft_*</code> reads over HTTP or a shared-DB anti-pattern); the main backend (no <code>ft_*</code> models; crosses the bounded context). Full reasoning in the ADR.</li>
+</ul>
+<h3>1.2 Where the date of birth lives</h3>
+<p>In <code>fp_user_profile(user_id PK, date_of_birth)</code>, <strong>not</strong> on <code>users</code>: <code>tracking-backend</code> intentionally has no access to <code>users</code> and scopes every row by the opaque JWT <code>sub</code> (<code>user_id</code>, no FK). The DOB is only meaningful to this module, so this module owns it.</p>
+
+<h2 id="layout">2. Source layout (under <code>applications/dashboard</code>)</h2>
+<table>
+  <tr><th>Path</th><th>Content</th></tr>
+  <tr><td><code>tracking-backend/alembic/versions/20261201_1000_a1fe2b3c4d5f_create_fp_financial_plan_tables.py</code></td><td>The single additive migration (§4).</td></tr>
+  <tr><td><code>tracking-backend/alembic/env.py</code></td><td>Imports the 8 models so metadata/autogenerate see them.</td></tr>
+  <tr><td><code>tracking-backend/app/models/fp_base.py</code></td><td><code>FpIdentityMixin</code> (id, user_id, created_at, updated_at), <code>FpExpenseFieldsMixin</code>, CHECK builders.</td></tr>
+  <tr><td><code>tracking-backend/app/models/fp_{user_profile,expense_template,plan,plan_item_type_rule,plan_item,plan_income_stream,plan_expense,scenario}.py</code></td><td>ORM models, class names <code>FpUserProfile</code>, <code>FpExpenseTemplate</code>, <code>FpPlan</code>, <code>FpPlanItemTypeRule</code>, <code>FpPlanItem</code>, <code>FpPlanIncomeStream</code>, <code>FpPlanExpense</code>, <code>FpScenario</code>.</td></tr>
+  <tr><td><code>tracking-backend/app/engine/{models,age,projection,overrides,solvers,__init__}.py</code></td><td>Pure Decimal engine (§5&ndash;6).</td></tr>
+  <tr><td><code>tracking-backend/app/schemas/financial_plan/*.py</code></td><td>Request/response schemas; <code>overrides.py</code> is the scenario override schema.</td></tr>
+  <tr><td><code>tracking-backend/app/services/financial_plan/*.py</code></td><td>Orchestration (§7).</td></tr>
+  <tr><td><code>tracking-backend/app/api/v1/endpoints/financial_plan/*.py</code></td><td>Routers; aggregated in <code>__init__.py</code> (<code>APIRouter(prefix="/financial-plan")</code>) and included in <code>app/api/v1/router.py</code>.</td></tr>
+  <tr><td><code>tracking-backend/app/core/config.py</code></td><td><code>fp_*</code> settings (§12.1).</td></tr>
+  <tr><td><code>tracking-backend/app/core/validation.py</code> + <code>main.py</code></td><td>Shared <code>RequestValidationError</code> handler (§9.3).</td></tr>
+  <tr><td><code>backend/app/api/v1/endpoints/backup.py</code>, <code>backend/app/services/backup/__init__.py</code></td><td><code>_owner_service</code> labels <code>fp_*</code> as tracking-backend; per-table replace cascade guard (§9.6).</td></tr>
+  <tr><td><code>frontend/src/app/(dashboard)/financial-plan/**</code>, <code>components/financial-plan/*</code>, <code>services/financialPlan.ts</code>, <code>hooks/useFinancialPlan.ts</code>, <code>lib/financial-plan-{format,forms,overrides}.ts</code>, <code>components/layouts/Sidebar.tsx</code>, <code>app/(dashboard)/settings/backup/page.tsx</code></td><td>UI (§10).</td></tr>
+</table>
+
+<h2 id="datamodel">3. Data model</h2>
+<p>Conventions (mirror <code>ft_*</code>): <code>id uuid</code> PK default <code>uuid_generate_v4()</code>; <code>user_id uuid NOT NULL</code> (opaque JWT <code>sub</code>, <strong>no FK</strong>, indexed); <code>created_at</code>/<code>updated_at timestamptz NOT NULL default now()</code> (<code>updated_at</code> also <code>onupdate</code>); money <code>numeric(19,4)</code>; rates are decimal <strong>fractions</strong> <code>numeric(9,6)</code> (0.035 = 3.5%). No existing table is altered. All DDL is in migration <code>a1fe2b3c4d5f</code>.</p>
+<pre><code>fp_user_profile (user_id PK)                          1 per user
+fp_expense_template  --source_expense_id (SET NULL)--&gt;  fp_plan_expense
+fp_plan 1:N fp_plan_item            ---(tracking_item_id, SET NULL)---&gt; ft_tracking_item
+                                    ---(item_type_id,     SET NULL)---&gt; ft_item_type
+        1:N fp_plan_item_type_rule  ---(item_type_id,     CASCADE )---&gt; ft_item_type
+        1:N fp_plan_income_stream
+        1:N fp_plan_expense
+        1:N fp_scenario   (overrides JSONB references fp_plan_item.id of the SAME plan, no FK)
+        N:1 ft_tracking_set (last import origin, SET NULL)
+fp_plan, fp_plan_item_type_rule, fp_plan_income_stream, fp_plan_expense, fp_scenario, fp_plan_item: plan_id FK -&gt; fp_plan ON DELETE CASCADE</code></pre>
+<div class="callout warn"><strong>Deletion semantics to remember:</strong> deleting a <code>ft_tracking_item</code> sets <code>fp_plan_item.tracking_item_id</code> to NULL (link broken, cached value used); deleting an <code>ft_item_type</code> cascades to <code>fp_plan_item_type_rule</code> and nulls <code>fp_plan_item.item_type_id</code>. A bulk <code>TRUNCATE ... CASCADE</code> of an <code>ft_*</code> table (admin per-table restore) <em>does</em> empty dependent <code>fp_*</code> tables regardless of these actions &mdash; hence the backup cascade guard (§9.6).</div>
+
+<h3>3.1 <code>fp_user_profile</code></h3>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraints</th></tr>
+  <tr><td><code>user_id</code></td><td>uuid</td><td>PK <code>pk_fp_user_profile</code></td></tr>
+  <tr><td><code>date_of_birth</code></td><td>date</td><td>NULL allowed; <code>ck_fp_user_profile_dob_min</code>: <code>date_of_birth IS NULL OR date_of_birth &gt;= DATE '1900-01-01'</code>. "Not in the future" and "age &le; 110" are validated in the service because a CHECK on <code>CURRENT_DATE</code> is non-immutable and breaks restore.</td></tr>
+  <tr><td><code>created_at</code>, <code>updated_at</code></td><td>timestamptz</td><td>default <code>now()</code></td></tr>
+</table>
+<p>Written with an <code>INSERT ... ON CONFLICT (user_id) DO UPDATE</code> upsert (idempotent).</p>
+
+<h3>3.2 <code>fp_expense_template</code> (user library) and 3.7 <code>fp_plan_expense</code> (plan snapshot)</h3>
+<p>Both share the content columns below (<code>FpExpenseFieldsMixin</code>, <code>_expense_checks(prefix)</code> in the migration). Constraint names are <code>ck_&lt;table&gt;_&lt;suffix&gt;</code>.</p>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraint (suffix)</th></tr>
+  <tr><td><code>name</code></td><td>varchar(255) NOT NULL</td><td>Template: <code>uq_fp_expense_template_user_name (user_id, name)</code>. Plan expenses have <strong>no</strong> unique name.</td></tr>
+  <tr><td><code>category</code></td><td>varchar(50) NOT NULL default <code>'other'</code></td><td><code>category</code>: IN education, housing, health, travel, family, vehicle, other</td></tr>
+  <tr><td><code>amount</code></td><td>numeric(19,4) NOT NULL</td><td><code>amount</code>: 0 &le; amount &le; 1e12 (today's money, per occurrence)</td></tr>
+  <tr><td><code>kind</code></td><td>varchar(10) NOT NULL</td><td><code>kind</code>: IN one_time, recurring</td></tr>
+  <tr><td><code>start_year</code></td><td>smallint NOT NULL</td><td><code>start_year</code>: 1900..2200</td></tr>
+  <tr><td><code>end_year</code></td><td>smallint NULL</td><td><code>end_year</code>: <code>(kind='one_time' AND end_year IS NULL) OR (kind='recurring' AND end_year IS NOT NULL AND end_year &gt;= start_year)</code> &mdash; <strong>deviation: a recurring expense requires end_year</strong></td></tr>
+  <tr><td><code>frequency</code></td><td><strong>varchar(16)</strong> NULL</td><td><code>frequency</code>: one_time &rArr; NULL; recurring &rArr; IN monthly, quarterly, annual, every_n_years. (<strong>deviation: varchar(16)</strong>, not 12.)</td></tr>
+  <tr><td><code>interval_years</code></td><td>smallint NULL</td><td><code>interval_years</code>: <code>(frequency='every_n_years' AND 2..50) OR (COALESCE(frequency,'')&lt;&gt;'every_n_years' AND interval_years IS NULL)</code></td></tr>
+  <tr><td><code>real_growth_rate</code></td><td>numeric(9,6) NOT NULL default 0</td><td><code>real_growth_rate</code>: &minus;0.5..0.5 (growth above inflation)</td></tr>
+  <tr><td><code>note</code></td><td>text NULL</td><td>schema max 2000 chars</td></tr>
+</table>
+<p>Index <code>ix_fp_expense_template_user_id (user_id)</code>. Cap 200 templates per user (service check).</p>
+
+<h3>3.3 <code>fp_plan</code></h3>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraint / meaning</th></tr>
+  <tr><td><code>name</code></td><td>varchar(255)</td><td><code>uq_fp_plan_user_name (user_id, name)</code></td></tr>
+  <tr><td><code>description</code></td><td>text NULL</td><td>schema max 5000</td></tr>
+  <tr><td><code>retirement_age</code></td><td>smallint</td><td><code>ck_fp_plan_retirement_age</code> 18..100</td></tr>
+  <tr><td><code>lifespan_age</code></td><td>smallint</td><td><code>ck_fp_plan_lifespan_age</code> 30..120; <code>ck_fp_plan_lifespan_gt_retirement</code> lifespan &gt; retirement</td></tr>
+  <tr><td><code>inflation_rate</code></td><td>numeric(9,6) default 0.03</td><td><code>ck_fp_plan_inflation</code> &minus;0.05..0.30</td></tr>
+  <tr><td><code>default_return_rate</code></td><td>numeric(9,6) default 0.05</td><td><code>ck_fp_plan_default_return</code> &minus;0.5..1.0</td></tr>
+  <tr><td><code>current_living_expense_monthly</code></td><td>numeric(19,4) default 0</td><td><code>ck_fp_plan_living_expense</code> 0..1e12</td></tr>
+  <tr><td><code>retirement_expense_mode</code></td><td>varchar(10) default 'ratio'</td><td><code>ck_fp_plan_expense_mode</code> IN ratio, amount</td></tr>
+  <tr><td><code>retirement_expense_ratio</code></td><td>numeric(9,6) default 0.70</td><td><code>ck_fp_plan_expense_ratio</code> 0..5</td></tr>
+  <tr><td><code>retirement_expense_amount_monthly</code></td><td>numeric(19,4) NULL</td><td><code>ck_fp_plan_expense_amount</code>; required by the service when mode = amount (400)</td></tr>
+  <tr><td><code>target_monthly_income</code></td><td>numeric(19,4) NULL</td><td><code>ck_fp_plan_target_income</code>; explicit retirement target</td></tr>
+  <tr><td><code>tracking_set_id</code></td><td>uuid NULL</td><td>FK <code>fk_fp_plan_tracking_set_id</code> &rarr; <code>ft_tracking_set(id)</code> ON DELETE SET NULL (last import origin)</td></tr>
+  <tr><td><code>row_version</code></td><td>integer default 1</td><td>Optimistic concurrency; incremented on update; stale &rArr; 409</td></tr>
+</table>
+<p>Index <code>ix_fp_plan_user_id</code>. Cap 50 plans per user.</p>
+
+<h3>3.4 <code>fp_plan_item_type_rule</code></h3>
+<p>PK <code>(plan_id, item_type_id)</code>; <code>plan_id</code> FK &rarr; <code>fp_plan</code> CASCADE; <code>item_type_id</code> FK &rarr; <code>ft_item_type</code> CASCADE; <code>user_id uuid NOT NULL</code> (index <code>ix_fp_plan_item_type_rule_user_id</code>); <code>included boolean NOT NULL</code>. Seeded on plan creation: one row per <strong>non-archived</strong> item type with <code>included = NOT has_capability(counts_as_property)</code>. Types created later have no row and are treated as included.</p>
+
+<h3>3.5 <code>fp_plan_item</code> (assets and liabilities)</h3>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraint / meaning</th></tr>
+  <tr><td><code>plan_id</code></td><td>uuid NOT NULL</td><td>FK CASCADE; indexes <code>ix_fp_plan_item_plan (plan_id, order_index)</code>, <code>ix_fp_plan_item_user_id</code></td></tr>
+  <tr><td><code>kind</code></td><td>varchar(10)</td><td><code>ck_fp_plan_item_kind</code> IN asset, liability</td></tr>
+  <tr><td><code>name</code></td><td>varchar(255)</td><td></td></tr>
+  <tr><td><code>source</code></td><td>varchar(10)</td><td><code>ck_fp_plan_item_source</code> IN manual, tracking</td></tr>
+  <tr><td><code>tracking_item_id</code></td><td>uuid NULL</td><td>FK &rarr; <code>ft_tracking_item</code> SET NULL. Partial unique index <code>uq_fp_plan_item_plan_tracking (plan_id, tracking_item_id) WHERE tracking_item_id IS NOT NULL</code>. <code>source='tracking'</code> with NULL id = "link broken".</td></tr>
+  <tr><td><code>item_type_id</code></td><td>uuid NULL</td><td>FK &rarr; <code>ft_item_type</code> SET NULL; copied from the tracking item (refreshed with the cache); manual rows may choose one.</td></tr>
+  <tr><td><code>amount</code></td><td>numeric(19,4) default 0</td><td><code>ck_fp_plan_item_amount</code> 0..1e12. Manual value or frozen snapshot. Liabilities: amount owed (positive).</td></tr>
+  <tr><td><code>is_frozen</code></td><td>boolean default false</td><td><code>ck_fp_plan_item_frozen_tracking_only</code>: <code>source='tracking' OR is_frozen=false</code></td></tr>
+  <tr><td><code>frozen_as_of</code>, <code>live_cache_as_of</code></td><td>varchar(7) NULL</td><td>Slot label such as <code>2026-Q3</code></td></tr>
+  <tr><td><code>live_cache_amount</code></td><td>numeric(19,4) NULL</td><td>Last resolved live balance (write-through, §7.2)</td></tr>
+  <tr><td><code>return_rate</code></td><td>numeric(9,6) NULL</td><td><code>ck_fp_plan_item_return_rate</code> &minus;0.5..1.0; assets only</td></tr>
+  <tr><td><code>interest_rate</code></td><td>numeric(9,6) NULL</td><td><code>ck_fp_plan_item_interest_rate</code> 0..1; liabilities only</td></tr>
+  <tr><td><code>monthly_payment</code></td><td>numeric(19,4) NULL</td><td><code>ck_fp_plan_item_monthly_payment</code> 0..1e12; liabilities only</td></tr>
+  <tr><td><code>remaining_term_months</code></td><td>smallint NULL</td><td><code>ck_fp_plan_item_remaining_term</code> 1..1200; liabilities only</td></tr>
+  <tr><td>(kind rule)</td><td></td><td><code>ck_fp_plan_item_rate_by_kind</code>: asset &rArr; interest_rate, monthly_payment, remaining_term_months all NULL; liability &rArr; return_rate NULL</td></tr>
+  <tr><td><code>is_liquid</code></td><td>boolean default true</td><td>Illiquid assets grow and count in net worth but are never drawn</td></tr>
+  <tr><td><code>withdrawal_priority</code></td><td>smallint default 100</td><td>Lower is drawn first; ties by <code>order_index</code></td></tr>
+  <tr><td><code>include_override</code></td><td>boolean NULL</td><td>NULL follow type rule; true/false force include/exclude</td></tr>
+  <tr><td><code>order_index</code></td><td>integer default 0</td><td></td></tr>
+</table>
+<p>Cap 200 items per plan.</p>
+
+<h3>3.6 <code>fp_plan_income_stream</code></h3>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraint</th></tr>
+  <tr><td><code>plan_id</code></td><td>uuid</td><td>FK CASCADE; index <code>ix_fp_plan_income_stream_plan (plan_id, order_index)</code></td></tr>
+  <tr><td><code>name</code></td><td>varchar(255)</td><td></td></tr>
+  <tr><td><code>amount_monthly</code></td><td>numeric(19,4)</td><td><code>ck_fp_plan_income_amount</code> 0..1e12 (today's money)</td></tr>
+  <tr><td><code>start_age</code></td><td>smallint NULL</td><td><code>ck_fp_plan_income_start_age</code> 0..120 (NULL = from now)</td></tr>
+  <tr><td><code>end_mode</code></td><td>varchar(12) default 'retirement'</td><td><code>ck_fp_plan_income_end_mode</code> IN retirement, age, lifespan</td></tr>
+  <tr><td><code>end_age</code></td><td>smallint NULL</td><td><code>ck_fp_plan_income_end_age</code>: end_mode='age' &rArr; end_age NOT NULL, 0..120 and (start_age NULL or end_age &gt; start_age); otherwise end_age NULL</td></tr>
+  <tr><td><code>real_growth_rate</code></td><td>numeric(9,6) default 0</td><td><code>ck_fp_plan_income_growth</code> &minus;0.5..0.5</td></tr>
+  <tr><td><code>order_index</code></td><td>integer default 0</td><td></td></tr>
+</table>
+<p>Cap 20 streams per plan.</p>
+
+<h3>3.7 <code>fp_plan_expense</code> (additional columns)</h3>
+<p>The shared expense columns (§3.2) plus: <code>plan_id uuid NOT NULL</code> (FK CASCADE, index <code>ix_fp_plan_expense_plan</code>); <code>source_expense_id uuid NULL</code> (FK &rarr; <code>fp_expense_template(id)</code> ON DELETE SET NULL); <code>enabled boolean NOT NULL default true</code>; <code>synced_at timestamptz NULL</code>. Partial unique index <code>uq_fp_plan_expense_plan_source (plan_id, source_expense_id) WHERE source_expense_id IS NOT NULL</code> (one snapshot per template per plan). Cap 100 per plan. "Out of sync" = the template's <code>updated_at</code> is later than the snapshot's <code>synced_at</code>.</p>
+
+<h3>3.8 <code>fp_scenario</code></h3>
+<table>
+  <tr><th>Column</th><th>Type</th><th>Constraint</th></tr>
+  <tr><td><code>plan_id</code></td><td>uuid</td><td>FK CASCADE; index <code>ix_fp_scenario_plan</code>; <code>uq_fp_scenario_plan_name (plan_id, name)</code></td></tr>
+  <tr><td><code>name</code></td><td>varchar(255)</td><td></td></tr>
+  <tr><td><code>description</code></td><td>text NULL</td><td>schema max 5000</td></tr>
+  <tr><td><code>overrides</code></td><td>jsonb NOT NULL default <code>'{}'</code></td><td><code>ck_fp_scenario_overrides_object</code>: <code>jsonb_typeof(overrides)='object'</code>; schema caps the serialised size at 16 KB</td></tr>
+</table>
+<p>Cap 20 scenarios per plan. <strong>No projection result is ever stored.</strong></p>
+
+<h2 id="migration">4. Migration <code>a1fe2b3c4d5f</code></h2>
+<ul>
+  <li>File: <code>tracking-backend/alembic/versions/20261201_1000_a1fe2b3c4d5f_create_fp_financial_plan_tables.py</code>; <code>down_revision = "c2d3e4f5a6b7"</code>; version table <code>ft_alembic_version</code>; new chain head.</li>
+  <li><strong>Upgrade</strong> (dependency order): <code>fp_user_profile</code>, <code>fp_expense_template</code>, <code>fp_plan</code>, <code>fp_plan_item_type_rule</code>, <code>fp_plan_item</code>, <code>fp_plan_income_stream</code>, <code>fp_plan_expense</code>, <code>fp_scenario</code> plus indexes. Additive only: no data seeding, no triggers, no change to <code>ft_*</code> or <code>users</code>. Safe to run while the old application keeps running.</li>
+  <li><strong>Downgrade is guarded.</strong> It counts the rows of every <code>fp_*</code> table, logs the counts, and <em>refuses</em> (<code>RuntimeError</code>) when any table holds rows unless the environment variable <code>ALLOW_FP_DOWNGRADE_DATA_LOSS</code> is truthy (<code>1</code>, <code>true</code>, <code>yes</code>, <code>on</code>). An empty schema downgrades without the flag. When allowed it drops the tables in reverse order: scenario, expense, income stream, item, type rule, plan, template, profile &mdash; <strong>permanently deleting all plan data</strong>.</li>
+  <li>The service does <strong>not</strong> auto-migrate; the migration is applied out-of-band (§12.4).</li>
+  <li>Verified by <code>tests/test_fp_migration.py</code> against the throwaway database <code>investment_migration_test_db</code> (never <code>investment_db</code>).</li>
+</ul>
+
+<h2 id="engine">5. Projection engine algorithm</h2>
+<p>Package <code>app/engine</code> is <strong>pure</strong>: frozen dataclasses of <code>Decimal</code>/<code>int</code>/<code>str</code>/<code>date</code>, no floats, no clock (the as-of date is passed in), no imports from the rest of <code>app</code> (enforced by <code>tests/engine/test_import_boundary.py</code>). Arithmetic runs in a local <code>decimal</code> context <code>prec=34, ROUND_HALF_EVEN</code>. Internal values are never rounded; every <em>output</em> amount is quantised once to 0.0001 (<code>ROUND_HALF_UP</code>) and rates/ratios to 6 dp. The service default as-of date is today in <code>Asia/Bangkok</code>.</p>
+
+<h3>5.1 Conventions</h3>
+<ul>
+  <li>Annual steps. <code>current_age</code> = completed years on the as-of date (<code>as_of.year - dob.year - ((as_of.month, as_of.day) &lt; (dob.month, dob.day))</code>). Horizon <code>N = lifespan_age - current_age</code>; year <code>k = 1..N</code> covers the 12 months starting at age <code>current_age + k - 1</code>, calendar year <code>as_of.year + k - 1</code>.</li>
+  <li>All inputs are in today's money. Flow price index <code>pi_k = (1+inflation)^(k-1)</code> (year 1 flows equal today's money). End-of-year deflator <code>(1+inflation)^k</code>; <em>real = nominal / deflator</em>.</li>
+  <li>Timing: a deficit is drawn at the <strong>start</strong> of the year; returns accrue on the post-draw balance; surpluses and the extra-savings lever are deposited at the <strong>end</strong> of the year (earning from next year).</li>
+  <li><code>retired = age &ge; retirement_age</code>. <code>k_ret = 1</code> if <code>retirement_age &le; current_age</code> else <code>retirement_age - current_age + 1</code>.</li>
+  <li>Preconditions (<code>EngineError</code> &rarr; HTTP 422 <code>{"detail":{"code","message"}}</code>): <code>DOB_REQUIRED</code>, <code>DOB_IN_FUTURE</code> (DOB after as-of), <code>HORIZON_INVALID</code> (current age &ge; lifespan; horizon &gt; 100 years; retirement age &ge; lifespan). The service adds <code>TOO_MANY_ITEMS</code> when a plan holds more items than the cap.</li>
+</ul>
+
+<h3>5.2 Input preparation</h3>
+<pre><code>included assets/liabilities = items with effective_included (override -> type rule -> default true)
+balance        = resolved amount (manual | frozen | live | cache)
+asset rate     = item.return_rate if not None else plan.default_return_rate    (+ return_shift lever)
+liquid order   = liquid assets sorted by (withdrawal_priority, order_index)    -- the savings pool is ALWAYS drawn first
+pool0 = 0 ; pool rate = default_return_rate + return_shift
+target (today's money, monthly):
+    plan.target_monthly_income            if set
+    plan.retirement_expense_amount_monthly if mode = 'amount'
+    plan.current_living_expense_monthly * ratio otherwise
+liability payment p (monthly):
+    monthly_payment                                   if set (and non-zero)
+    annuity  B*i/(1-(1+i)^-n), i = rate/12            elif remaining_term_months and i &gt; 0
+    B/n                                               elif remaining_term_months (rate 0)
+    0                                                 otherwise (interest accrues, balance grows)
+  plus extra_monthly_payment (scenario lever)
+income stream end age: retirement -&gt; retirement_age ; lifespan -&gt; lifespan_age ; age -&gt; end_age   (end exclusive)</code></pre>
+
+<h3>5.3 Yearly loop</h3>
+<pre><code>state: pool = 0; bal[i] = balance_i; liab[j] = balance_j; cum_unmet = 0; depletion_age = None
+for k in 1..N:
+    age = age0 + k - 1;  year = as_of.year + k - 1;  retired = age &gt;= retirement_age
+    # 1. cash-flow components (nominal)
+    income  = sum( s.amount_monthly*12 * pi * (1+s.g)^(k-1)  for s in streams
+                   if (s.start_age is None or age &gt;= s.start_age) and age &lt; end_age(s) )
+              + extra_monthly_income*12*pi   if age &lt; retirement_age          # income-increase lever
+    living  = (target_monthly if retired else current_living_expense_monthly) * 12 * pi
+    future  = sum( occurrence(e, year) * pi * (1+e.g)^(k-1) for e in enabled expenses )
+              occurrence: 0 before start_year; one_time -&gt; amount in start_year;
+                          recurring within [start_year, end_year]: monthly 12*amt | quarterly 4*amt |
+                          annual amt | every_n_years amt if (year-start_year) % n == 0
+    debt    = for each liability, 12 MONTHLY steps: interest = bal*rate/12; due = min(payment, bal+interest);
+              bal = bal + interest - due; stop when bal &lt;= 0.005 (set 0); bal capped at 1e15;
+              "growing" flag when the year-end balance exceeds the year-start balance
+    net_cf  = income - living - future - debt
+    if k == k_ret: projected_at_retirement = pool + sum(liquid balances)           # before the draw
+    # 2. start-of-year draw for a deficit
+    need  = max(0, -net_cf); take from the pool, then liquid assets in order; drawn &lt;= need
+    unmet = need - drawn;  if unmet &gt; 0.005 and depletion_age is None: depletion_age = age
+    cum_unmet += unmet;    record need for k &gt;= k_ret
+    # 3. growth on post-draw balances (illiquid assets too)
+    bal[i] *= (1 + rate_i);  pool *= (1 + default_return + return_shift)
+    # 4. year-end deposits
+    if net_cf &gt; 0: pool += net_cf
+    if extra_monthly_savings and not retired: pool += extra_monthly_savings*12*pi
+    # 5. outputs: assets_end = pool + sum(bal); liabilities_end; net_worth; deflator = (1+infl)^k
+    pi = pi * (1+infl)</code></pre>
+<p>Invariants: balances are clamped at zero (a source never goes negative; shortfall is recorded as <em>unmet need</em>); with all rates and inflation 0 every factor is exactly 1.</p>
+
+<h3>5.4 Derived indicators</h3>
+<pre><code>blended rate   = sum(bal0_i * rate_i) / sum(bal0_i) over included LIQUID assets;  (default + shift) if the sum is 0
+required       = backward recursion over retirement years k = N..k_ret:  V = need_k + V/(1+blended)   (V starts at 0)
+                 -- 'need' is the simulated net deficit (already includes future expenses, debt payments and any retirement income)
+required_real  = required / (1+infl)^(k_ret-1)
+projected_at_retirement (nominal/real, real divides by the same (1+infl)^(k_ret-1))
+funded_ratio   = projected / required   (None when required = 0)
+shortfall / surplus = max(0, required - projected) / max(0, projected - required)  (nominal and real)
+ending_balance = last year assets_end (real divides by (1+infl)^N)
+meets_target   = depletion_age is None   -- authoritative verdict comes from the simulation
+net_worth_now  = sum(initial balances) - sum(initial liabilities)
+unmet_need_total (nominal; real = sum(unmet_k / pi_k))</code></pre>
+<p><em>Required capital is indicative</em> (one blended rate); the simulation is authoritative. The API warns the user in the UI copy; both appear in the summary.</p>
+<p>Warnings produced by the engine: <code>ALREADY_RETIRED</code> only when <code>retirement_age &lt; current_age</code> (equal does <em>not</em> warn), <code>NO_ASSETS</code> (initial included assets = 0), <code>LIABILITY_GROWING</code> (per liability, with <code>planItemId</code>). Service-level warnings: <code>LINK_BROKEN</code>, <code>NO_TRACKING_DATA</code>, <code>SCENARIO_ITEM_MISSING</code>, solver <code>RETURN_IMPLAUSIBLE</code>, <code>SCENARIO_NOT_SAVED</code>.</p>
+
+<h3>5.5 Edge cases</h3>
+<table>
+  <tr><th>Case</th><th>Behaviour</th></tr>
+  <tr><td>Retirement age &le; current age</td><td>Retired from year 1 (<code>k_ret = 1</code>); warning only if strictly below.</td></tr>
+  <tr><td>Lifespan &le; retirement</td><td>Rejected at write time (schema 422 + CHECK); a scenario retirement age &ge; lifespan &rarr; 400.</td></tr>
+  <tr><td>DOB missing / future / horizon issues</td><td>422 with codes in §5.1.</td></tr>
+  <tr><td>Zero or negative rates</td><td>Supported (rates &gt; &minus;50% by CHECK); the loop has no divisions.</td></tr>
+  <tr><td>No assets / zero balances</td><td>Allowed; warning <code>NO_ASSETS</code>; any year-1 deficit gives <code>depletion_age = current_age</code>.</td></tr>
+  <tr><td>Tracking link broken / no data</td><td>Cached value else 0, with warning; the run never fails.</td></tr>
+  <tr><td>Liability payment below interest</td><td>Balance grows (capped at 1e15), warning <code>LIABILITY_GROWING</code>.</td></tr>
+  <tr><td>Rounding</td><td>Displayed rows may differ from displayed totals by &le; 0.0001 per row (outputs quantised once).</td></tr>
+  <tr><td>NaN / Infinity in JSON</td><td>Rejected with 422 (§9.3), never reaches the engine.</td></tr>
+</table>
+
+<h3 id="goldens">5.6 Golden cases (hand-computed; asserted in <code>tests/engine/test_projection_golden.py</code>)</h3>
+<table>
+  <tr><th>#</th><th>Setup</th><th>Expected</th></tr>
+  <tr><td>G1</td><td>age 58, R=60, lifespan 62, infl 0, return 0, asset 1,000,000, target 10,000/mo</td><td>Years 3&ndash;4 draw 120,000 each; ending 760,000; required capital at 60 = 240,000; surplus 760,000; meets target</td></tr>
+  <tr><td>G2</td><td>age 60, R=60, lifespan 62, infl 0, return 5%, asset 1,000,000, target 10,000</td><td>Y1 (1,000,000&minus;120,000)&times;1.05 = 924,000; Y2 844,200; required = 120,000 + 120,000/1.05 = 234,285.7143</td></tr>
+  <tr><td>G3</td><td>age 60, R=60, lifespan 63, infl 3%, return 0, asset 1,000,000, target 10,000</td><td>Draws 120,000 / 123,600 / 127,308; ending 629,092; real ending = 629,092 / 1.03&sup3;</td></tr>
+  <tr><td>G4</td><td>age 60, R=60, lifespan 63, rates 0, asset 200,000, target 10,000</td><td>Y1 ends 80,000; Y2 draw 80,000, unmet 40,000 &rarr; depletion age 61; Y3 unmet 120,000; cumulative unmet 160,000; meets target false</td></tr>
+  <tr><td>G5</td><td>age 50, R=52, lifespan 54, infl 0, return 10%, asset 100,000, income 10,000/mo until retirement, living 6,000/mo, target 5,000/mo</td><td>Asset path 110,000 &rarr; 121,000 &rarr; 133,100 &rarr; 129,778 (savings pool 48,000 &rarr; 100,800 drawn first from age 52); ending assets 129,778</td></tr>
+  <tr><td>G6</td><td>loan 1,200,000, 0% interest, payment 10,000/mo</td><td>Debt paid 120,000/yr; balance after year 1 = 1,080,000</td></tr>
+</table>
+
+<h2 id="solvers">5b. Solvers</h2>
+<p>All solvers search over the predicate <code>feasible(x) = run_fast(base input with lever = x).depletion_age is None</code> where <code>run_fast</code> is the same loop without per-year rows (aggregates only). They never mutate the plan; the base input is first adjusted by the optional <code>baseScenarioId</code>, then the solver applies <em>its own</em> variable on top. Each returns the <strong>feasible-side</strong> value, followed by a <em>confirmation run</em> (full projection at the returned value &rarr; <code>confirmedSummary</code>).</p>
+<table>
+  <tr><th>Lever</th><th>Variable &amp; unit</th><th>Bounds</th><th>Method / tolerance</th><th>Special outcomes</th></tr>
+  <tr><td><code>retirement_age</code></td><td>integer age</td><td><code>lo = min(max(current_age,18), lifespan-1)</code>, <code>hi = lifespan-1</code></td><td>Integer bisection, exact (tolerance 0). Probes <code>lo</code> and <code>hi</code>, bisects, then verifies <code>R</code>, <code>R-1</code> and <code>R+1</code>; on any contradiction of monotonicity falls back to a linear scan <code>lo..hi</code> (&le; 100 evaluations).</td><td><code>already_met</code> when <code>lo</code> is feasible; <code>unreachable</code>, reason <code>cap_reached</code>, <code>closest = {hi, unmetNeedReal}</code> when <code>hi</code> is infeasible.</td></tr>
+  <tr><td><code>extra_monthly_savings</code></td><td>THB/month &ge; 0, until retirement, to the pool</td><td>start <code>hi = min(max(50,000, 2&times;target), 10,000,000)</code>, doubled up to 6 times</td><td>Real bisection, tolerance 1 THB, max 60 iterations, result rounded <strong>up</strong> to whole THB and re-verified</td><td><code>already_met</code> (value 0) if feasible at 0; <code>unreachable</code> / <code>cap_reached</code> if infeasible at the cap; <code>not_converged</code> if the rounded value fails verification.</td></tr>
+  <tr><td><code>income_increase</code></td><td>THB/month extra income until retirement</td><td>same as savings</td><td>same (synthetic income stream)</td><td>same</td></tr>
+  <tr><td><code>max_sustainable_income</code></td><td>THB/month retirement target (today's money)</td><td><code>lo = 0</code>; <code>hi = min(max(3&times;target, 100,000), 50,000,000)</code> doubled up to 6 times while feasible</td><td>Bisection on "infeasible", tolerance 1 THB, max 60 iterations, result rounded <strong>down</strong>; also returns <code>targetReduction = target - value</code> (negative = room to raise)</td><td>Infeasible even at 0: <code>unreachable</code>, reason <code>obligations_exceed_assets</code>; feasible up to the cap: <code>solved</code> with reason <code>cap_reached</code>.</td></tr>
+  <tr><td><code>required_return</code></td><td>uniform additive return shift <code>d</code>; reported value = blended rate + d</td><td><code>-0.10 .. +0.25</code></td><td>Bisection, tolerance 0.00001, max 60 iterations</td><td>Infeasible at +0.25: <code>unreachable</code>, <code>cap_reached</code>; feasible at &minus;0.10: <code>already_met</code> (value reported at the lower bound); value &gt; 12% adds warning <code>RETURN_IMPLAUSIBLE</code>.</td></tr>
+</table>
+<ul>
+  <li><strong>Time budget:</strong> the worker starts a deadline of <code>FP_SOLVER_TIMEOUT_SECONDS</code> (default 10 s) when it starts running (never during queueing). The solver polls it before each evaluation; on expiry it stops with <code>status="unreachable", reason="timeout"</code> and the best feasible value found so far (if any).</li>
+  <li><strong>Concurrency:</strong> a per-event-loop <code>asyncio.Semaphore(FP_SOLVER_CONCURRENCY)</code> (default 4) caps parallel solves; a request that cannot get a slot within <code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code> (default 3 s) gets <strong>503</strong> <code>"The solver is busy - please retry shortly"</code> with header <code>Retry-After: 5</code>. The DB read transaction is committed <em>before</em> queueing so no pooled connection sits "idle in transaction".</li>
+  <li>The engine runs in a worker thread (<code>anyio.to_thread.run_sync</code>) so the event loop is not blocked.</li>
+  <li><strong>Save as scenario:</strong> with <code>saveAsScenario.name</code>, preconditions (name free, scenario cap) are checked <em>before</em> solving (409). After a <code>solved</code>/<code>already_met</code> result the base scenario's overrides plus the solved value become a new scenario. If the merged overrides are invalid (the solved value falls outside the schema range) the solve result is still returned with HTTP 200, <code>savedScenarioId = null</code> and the warning <code>SCENARIO_NOT_SAVED</code>. The one conflict that can be known in advance &mdash; lever <code>income_increase</code> with a base scenario that uses <code>incomeIncreasePercent</code> (mutually exclusive with a monthly amount) &mdash; is rejected up front with 400 when <code>saveAsScenario</code> is supplied.</li>
+  <li>Performance budget (<code>tests/engine/test_perf.py</code>, marker <code>perf</code>): one projection &lt; 50 ms (median), six-run compare &lt; 500 ms, solver slowest-of-5 &lt; 2 s on a 100-item / 60-year plan.</li>
+</ul>
+
+<h2 id="overrides">6. Scenario override model</h2>
+<p>A scenario is a named, <em>partial</em> override set stored per plan (<code>fp_scenario.overrides</code> JSONB, camelCase, <code>schemaVersion: 1</code>). <code>apply_overrides(base, overrides)</code> works on frozen dataclasses with <code>dataclasses.replace</code>, <strong>never mutating</strong> the base rows or base <code>EngineInput</code>. Order of application is deterministic: <code>retirementAge</code> &rarr; cashFlow (expense reduction, income percent, income amount, debt lump sum, extra debt payment, savings) &rarr; retirementIncome &rarr; investmentReturn.</p>
+<pre><code>{
+  "schemaVersion": 1,
+  "retirementAge": 57,                                  // int 18..119 (and &lt; plan lifespan, else 400)
+  "cashFlow": {
+    "extraMonthlySavings": 15000,                       // &gt;= 0, today's money, until retirement, into the pool
+    "incomeIncreaseMonthly": 5000,                      // &gt;= 0, until retirement           } mutually
+    "incomeIncreasePercent": 0.05,                      // 0..1, only streams with endMode=retirement } exclusive (400)
+    "livingExpenseReductionPercent": 0.10,              // 0..0.9 on current living expense
+    "debtPaydownLumpSum": [ {"planItemId": "uuid", "amount": 500000} ],   // liability; paid from liquid assets by priority
+    "extraMonthlyDebtPayment": [ {"planItemId": "uuid", "amount": 3000} ]
+  },
+  "retirementIncome": {
+    "targetMonthlyIncome": 35000,                       // &gt;= 0                              } mutually
+    "targetReductionPercent": 0.10                      // 0..1                               } exclusive (400)
+  },
+  "investmentReturn": {
+    "returnShift": 0.01,                                // -0.10..+0.25 added to every asset return and the pool
+    "defaultReturnRate": 0.055,                         // replaces plan default (items with own rate unaffected)
+    "itemReturns": [ {"planItemId": "uuid", "returnRate": 0.07} ]          // assets only
+  }
+}</code></pre>
+<h3>6.1 Validation split</h3>
+<table>
+  <tr><th>Rule</th><th>Result</th></tr>
+  <tr><td>Types, ranges, unknown keys (<code>extra="forbid"</code>), unknown <code>schemaVersion</code>, lists &gt; 50 entries, serialised size &gt; 16 KB, NaN/Infinity</td><td><strong>422</strong> (Pydantic)</td></tr>
+  <tr><td>Mutually exclusive pairs; retirementAge &ge; plan lifespanAge; an item referenced as both liability and asset; <strong>an item that belongs to another plan of the same user</strong>; item of the wrong kind (liability keys need a liability, <code>itemReturns</code> needs an asset)</td><td><strong>400</strong></td></tr>
+  <tr><td><code>planItemId</code> that does not exist <em>or belongs to another user</em></td><td><strong>404</strong> "Plan item not found" (existence never revealed)</td></tr>
+  <tr><td>Item deleted <em>after</em> the scenario was saved</td><td>Not an error: ignored at run time with warning <code>SCENARIO_ITEM_MISSING</code> and <code>hasMissingItemRefs=true</code> on the scenario. Ids that exist in the plan but are merely excluded from the run are not reported.</td></tr>
+</table>
+<h3>6.2 Inline vs stored; copy</h3>
+<p><code>POST /plans/{id}/projection</code> accepts either inline <code>overrides</code> (an unsaved what-if) or a stored <code>scenarioId</code> &mdash; both together &rarr; 400. The endpoint is read-only despite being a POST. Copying a plan remaps every <code>planItemId</code> in copied scenarios through the old&rarr;new item id map.</p>
+
+<h2 id="services">7. Service-layer behaviour</h2>
+<h3>7.1 Ownership</h3>
+<p><code>services/financial_plan/ownership.py</code> is the only place <code>fp_*</code> rows are fetched by id: <code>get_plan_or_404</code> filters <code>id AND user_id</code>; every child lookup first resolves the parent plan then filters by <code>plan_id AND user_id</code>. Missing, foreign and cross-plan ids all give the same <code>404 "&lt;Thing&gt; not found"</code>. Tracking sets and templates referenced from bodies are validated the same way. Item types are global (not user-owned), so only existence is checked.</p>
+<h3 id="resolver">7.2 Live value resolution (<code>asset_resolver.py</code>)</h3>
+<p>Linked items are grouped by their tracking set; <code>get_balance_grid(set)</code> is called <strong>once per distinct set per request</strong> (memoised in a <code>LiveValueResolver</code>) and <code>current_value_by_item</code> yields the latest populated slot, labelled <code>{year}-Q{quarter}</code>. Resolution for one row: manual &rarr; its amount (<code>valueSource=manual</code>); frozen &rarr; stored amount/<code>frozen_as_of</code> (<code>frozen</code>); live value present &rarr; <code>live</code>; otherwise the cache (<code>cache</code>, <code>linkBroken</code> when <code>tracking_item_id</code> is NULL, <code>NO_TRACKING_DATA</code> when the link exists but there is no data), else 0. <strong>Cache write-through</strong> (<code>refresh_live_cache</code>) happens on <code>POST .../items/refresh</code> <em>and on <code>GET /plans/{planId}</code></em> (a single UPDATE per changed row; unchanged rows untouched; also refreshes <code>item_type_id</code>). Projection runs themselves never write.</p>
+<h3>7.3 Import from a tracking set</h3>
+<p>Locks the plan row, verifies the set belongs to the caller (404), resolves candidates, creates one asset row per tracking item with data (skips no-data items and items already linked when <code>skipExisting=true</code>; <code>skipExisting=false</code> with an existing link &rarr; 409), enforces the item cap for the whole batch (409, nothing imported), sets <code>include_override=false</code> for exclusive tracking items, <code>is_liquid=false</code> for <code>counts_as_property</code> types, stores <code>amount = live value</code>, a cache, and (for <code>frozen</code> mode) <code>is_frozen=true</code> with <code>frozen_as_of</code>; finally sets <code>plan.tracking_set_id</code>.</p>
+<h3>7.4 Caps, locking and conflict mapping</h3>
+<ul>
+  <li>Caps are checked in the service: plans and templates (per user) with a count-then-insert; items, streams, expenses and scenarios under a <code>SELECT ... FOR UPDATE</code> lock on the <strong>parent plan row</strong> so concurrent creates serialise (<code>create_item</code>, <code>import_tracking_set</code>, stream/expense creation, <code>copy-from-plan</code>, <code>create_scenario</code> and the solver's save-as-scenario via <code>lock_plan</code>). Plan update also locks the row (optimistic <code>rowVersion</code> check).</li>
+  <li><strong>SQLSTATE-based conflict mapping</strong> (<code>common.py</code>): on commit/flush an <code>IntegrityError</code> is mapped by <code>sqlstate</code>: <code>23505</code> unique violation &rarr; <strong>409</strong> with the caller's duplicate message; <code>23503</code> FK violation &rarr; <strong>409</strong> "A referenced record no longer exists"; anything else (e.g. CHECK <code>23514</code>) &rarr; <strong>422</strong> "The data violates a database constraint". Always after a rollback.</li>
+</ul>
+<h3>7.5 Plan copy</h3>
+<p>One transaction: copies the plan row (new name, <code>row_version=1</code>, same <code>tracking_set_id</code>), type rules, items (new ids, same tracking links, frozen stays frozen), streams, expenses (<code>source_expense_id</code> preserved) and, if <code>includeScenarios</code>, scenarios with remapped <code>planItemId</code>s. Not idempotent (every call creates a plan).</p>
+<h3>7.6 Profile</h3>
+<p><code>validate_dob</code>: DOB after today &rarr; 422 <code>DOB_IN_FUTURE</code>; before 1900-01-01 or age &gt; 110 &rarr; 422 <code>DOB_INVALID</code>. The log line records only <code>dob_set=true/false</code>.</p>
+
+<h2>8. API summary</h2>
+<p>42 endpoints under <code>/api/v1/tracking/financial-plan</code>, JSON camelCase, Bearer JWT on all. Full contract with examples and the error table: <a href="../02-infrastructure/API-FINANCIAL-PLAN.html">API-FINANCIAL-PLAN.html</a>. Money and rates are <strong>JSON numbers</strong> (parsed as <code>Decimal</code> on input via <code>Money</code>/<code>RealGrowth</code>/<code>ReturnRate</code> types; emitted via a <code>PlainSerializer(float)</code> <code>Num</code> type &mdash; deviation from the "Decimal string" convention used by older <code>ft_*</code> schemas). The client still coerces defensively (<code>coerceNumbers</code>).</p>
+
+<h2 id="security">9. Security</h2>
+<h3>9.1 Authentication and authorisation</h3>
+<ul>
+  <li>Every route depends on <code>get_current_user_id</code> (verify JWT, <code>jti</code>, Redis blacklist; any role). A non-UUID <code>sub</code> &rarr; 401. No admin-gated routes.</li>
+  <li><strong>Owner-only:</strong> every row query includes <code>user_id</code>; foreign and non-existent ids are indistinguishable (404). Child routes verify the parent plan first. A test matrix (<code>tests/test_fp_authz.py</code>) exercises every route for 401 (no token) and 404 (other user) with no side-effects.</li>
+  <li>Body-embedded references: <code>templateId</code>, <code>trackingSetId</code>, <code>sourcePlanId</code>, <code>expenseIds</code>, <code>scenarioIds</code>, <code>itemTypeId</code>, <code>planItemId</code>s in overrides &mdash; foreign/non-existent &rarr; 404; an item of the caller's <em>other</em> plan in overrides &rarr; 400.</li>
+  <li>Cross-user tracker read: the resolver filters tracker rows by <code>user_id == caller</code> explicitly.</li>
+  <li>Known pre-existing gap (not introduced here): the JWT dependency does not verify that the user still exists/is active.</li>
+</ul>
+<h3>9.2 Input validation</h3>
+<p>Pydantic bounds on every numeric (ranges mirror the DB CHECKs), string lengths, <code>Literal</code> enums, <code>extra="forbid"</code> on all request models, JSONB 16 KB / 50-entry caps, DB CHECKs as defence in depth; ORM/bound parameters only (no interpolated SQL). Frontend: no <code>dangerouslySetInnerHTML</code>; names rendered as text; plan ids validated as UUIDs before use.</p>
+<h3 id="nan">9.3 NaN / Infinity</h3>
+<p>FastAPI echoes the offending value in each 422 error's <code>input</code>. A literal <code>NaN</code>/<code>Infinity</code> in a JSON body parses to a non-finite float that <code>JSONResponse</code> refuses to serialise, which previously turned a validation error into an HTTP 500. <code>app/core/validation.py::request_validation_handler</code> (registered in <code>main.py</code> for <em>all</em> routes) converts non-finite floats to the strings <code>"NaN"</code>, <code>"Infinity"</code>, <code>"-Infinity"</code> and returns a normal 422.</p>
+<h3 id="privacy">9.4 Privacy, logging, at-rest storage</h3>
+<ul>
+  <li>DOB is PII: owner-only, never logged, never in errors or projection output (only <code>currentAge</code>). structlog events carry ids, counts and durations only; no request-body logging middleware.</li>
+  <li><strong>Plaintext at rest:</strong> plan data and DOB are stored unencrypted in PostgreSQL (and therefore in backups), consistent with the repository's existing norm. Encryption at rest is only provided if the <strong>host disk/volume (Docker volume, backup folder) is encrypted</strong> &mdash; treat that as an operational condition of running this module with real personal data.</li>
+  <li>Browser: no financial data in <code>localStorage</code>; only UI preferences (real/nominal toggle).</li>
+</ul>
+<h3 id="ratelimit">9.5 Rate limiting and abuse controls</h3>
+<ul>
+  <li>Per-user Redis counters <code>fp:rl:{bucket}:{userId}</code>, buckets <code>projection</code> (120/min), <code>compare</code> (30/min), <code>solve</code> (30/min). Implemented with <strong>one atomic Lua script</strong> (<code>INCR</code>; <code>EXPIRE 60</code> on first hit or when TTL &lt; 0), so a crash can never leave a permanent counter. Over the limit &rarr; <strong>429</strong> <code>Retry-After: 60</code>. Redis unreachable &rarr; <strong>fail closed, 503</strong> "Rate limiting service temporarily unavailable" (same stance as the auth blacklist).</li>
+  <li>Solver: concurrency semaphore and 503/<code>Retry-After: 5</code> (§5b).</li>
+  <li><strong>Write endpoints are not rate-limited</strong> (residual risk R2). Per-user caps bound storage.</li>
+  <li>Residual risk R3: the <em>per-user plan</em> and <em>template</em> caps are count-then-insert without a parent row to lock; two simultaneous creates can exceed the cap by one. Per-plan caps are race-safe (parent-row lock).</li>
+</ul>
+<h3 id="backup">9.6 Backup interaction (main backend change)</h3>
+<ul>
+  <li><code>_owner_service(table)</code> labels <code>ft_*</code> <strong>and <code>fp_*</code></strong> as <code>tracking-backend</code> in backup output.</li>
+  <li>Backups discover tables dynamically, so all 8 <code>fp_*</code> tables are included automatically with FK-safe order; no list to maintain. Restore with <code>replace_all</code> truncates the discovered tables in reverse FK order and re-inserts; the backup file therefore contains every user's DOB and plan data in plaintext.</li>
+  <li><strong>Per-table PSV import, <code>mode=replace</code>:</strong> <code>TRUNCATE &lt;table&gt; CASCADE</code> also empties every table that (transitively) references the target through a foreign key <em>regardless of ON DELETE</em> &mdash; e.g. replacing <code>ft_tracking_item</code> or <code>ft_item_type</code> would silently wipe <code>fp_plan_item</code>/<code>fp_plan_item_type_rule</code> for all users. The endpoint now computes the transitive dependents (<code>fk_dependents</code>) and, if any exist, returns <strong>409</strong> <code>urn:backup:error:cascade-ack-required</code> listing <code>dependent_tables</code>, unless the request carries <code>?acknowledge_cascade=true</code>. The UI shows a destructive-cascade confirmation panel listing the tables; the flag is only ever sent after the admin explicitly clicks "Delete these tables too and import" (never automatically). The <code>REPLACE &lt;table&gt;</code> confirmation phrase is still required first. See <a href="../19-backup-restore/TECHNICAL.html">19-backup-restore/TECHNICAL.html §12</a>.</li>
+</ul>
+<h3>9.7 Security gate result</h3>
+<p>Security review: <strong>CONDITIONALLY APPROVED</strong>. Known residual items accepted: (1) plaintext at rest per repo norm &mdash; requires encrypted host volume/backups for real PII; (2) <code>npm audit</code> advisories that pre-date this feature; (3) write endpoints not rate-limited; (4) per-user plan/template cap check-then-insert race; (5) JWT dependency has no user-existence check (pre-existing); (6) user-clone does not copy <code>fp_*</code>.</p>
+
+<h2 id="frontend">10. Frontend</h2>
+<table>
+  <tr><th>Concern</th><th>Implementation</th></tr>
+  <tr><td>Routes</td><td><code>(dashboard)/financial-plan/page.tsx</code> (redirect to plans), <code>plans/page.tsx</code>, <code>plans/[planId]/page.tsx</code> (UUID guard, <code>Suspense</code>, <code>PlanWorkspace</code>), <code>profile/page.tsx</code>, <code>expenses/page.tsx</code></td></tr>
+  <tr><td>Sidebar</td><td><code>components/layouts/Sidebar.tsx</code>: <code>AccordionGroup</code> "Financial Plan" (icon <code>Target</code>, state <code>financialPlanOpen</code>, active when path starts with <code>/financial-plan</code>) with <code>SubLink</code>s Plans (<code>ListChecks</code>), Personal Facts (<code>UserRound</code>), Future Expenses (<code>Receipt</code>)</td></tr>
+  <tr><td>Service client</td><td><code>services/financialPlan.ts</code>: typed functions for every endpoint via <code>apiClient</code> (base <code>/tracking/financial-plan</code>); <code>coerceNumbers</code> whitelist; types incl. <code>SolverLever</code>, <code>ValueSource</code></td></tr>
+  <tr><td>Hooks</td><td><code>hooks/useFinancialPlan.ts</code>: query keys <code>['fp', ...]</code> via <code>fpKeys</code>; mutations invalidate only the owning plan's keys (never cross-plan); <code>retryOnlyServerErrors</code>; projection <code>staleTime</code> 30 s</td></tr>
+  <tr><td>Components</td><td><code>PlanWorkspace</code>, <code>AssumptionsTab</code>, <code>AssetsTab</code> (+ import dialog, type rules), <code>IncomeExpensesTab</code>, <code>ProjectionTab</code> / <code>ProjectionViews</code> (<code>SummaryTiles</code>, <code>RealNominalToggle</code>, <code>ProjectionTable</code>, <code>WarningCallouts</code>), <code>FpCharts</code> (<code>ProjectionChart</code>, <code>CompareChart</code> &mdash; reuse of the in-house SVG primitives, no new dependency), <code>ScenariosTab</code>, <code>ScenarioEditor</code>, <code>ComparePanel</code>, <code>SolverPanel</code>, <code>PlansList</code>, <code>ProfileForm</code>, <code>ExpenseLibrary</code>, <code>ExpenseFormModal</code>, <code>common.tsx</code> (<code>DisclaimerBanner</code>, <code>FpErrorBanner</code>, <code>Modal</code>, <code>ConfirmDialog</code> with <code>requireText</code>, field components)</td></tr>
+  <tr><td>Libraries</td><td><code>lib/financial-plan-format.ts</code> (money/percent formatting, fraction&harr;percent, <code>WARNING_MESSAGES</code>), <code>lib/financial-plan-forms.ts</code> (form state, validators that mirror server limits; the server is authoritative), <code>lib/financial-plan-overrides.ts</code> (override form &harr; <code>Overrides</code>, summaries)</td></tr>
+  <tr><td>Error handling</td><td><code>FpErrorBanner</code> maps 422 <code>DOB_REQUIRED</code> to a link to Personal Facts, 409 to a reload prompt, 429 to the retry-after message</td></tr>
+  <tr><td>Backup page</td><td><code>settings/backup/page.tsx</code>: on 409 <code>urn:backup:error:cascade-ack-required</code> shows an <code>alertdialog</code> panel listing <code>dependent_tables</code> with "Delete these tables too and import" / "Cancel" and re-submits with <code>acknowledge_cascade=true</code></td></tr>
+  <tr><td>Accessibility</td><td>Tabs with <code>role="tablist"</code> and arrow-key navigation; charts <code>role="img"</code> with summary label and arrow-key cursor + <code>aria-live</code> readout; tables as text alternatives</td></tr>
+</table>
+
+<h2 id="testing">11. Testing and results</h2>
+<table>
+  <tr><th>Layer</th><th>Content / location</th><th>Result</th></tr>
+  <tr><td>Engine unit</td><td><code>tests/engine/test_projection_golden.py</code> (28: G1&ndash;G6, age edge cases, expense occurrence, stream windows, liabilities, ordering, levers), <code>test_overrides.py</code> (11), <code>test_solvers.py</code> (16: brute-force agreement, unreachable/already_met, fallback, caps), <code>test_import_boundary.py</code> (2), <code>test_perf.py</code> (3)</td><td>engine coverage <strong>100%</strong></td></tr>
+  <tr><td>API / integration (DB)</td><td><code>tests/test_fp_*.py</code>: plans, items, profile+templates, streams+expenses, projection API, authz matrix, plan isolation, hardening, edge cases, gate-3 regression tests, OpenAPI snapshot, migration up/down</td><td colspan="1">tracking-backend <strong>full suite 761 passed</strong>; feature coverage <strong>&approx;99%</strong></td></tr>
+  <tr><td>Backup</td><td>main-backend backup suite incl. <code>tests/backup/test_backup_cascade.py</code> and <code>test_backup_gate5.py</code></td><td><strong>101 passed</strong></td></tr>
+  <tr><td>Frontend</td><td>vitest + Testing Library: services, hooks, libs, every component, pages, Sidebar, backup page</td><td>new code <strong>&approx;239 passed</strong>, <strong>&approx;99.5%</strong> coverage</td></tr>
+  <tr><td>Pre-existing, unrelated</td><td>6 older frontend test files fail and <code>tsc</code> reports 11 errors <em>before</em> this feature</td><td>not introduced here; not fixed here</td></tr>
+  <tr><td>QA gate</td><td>qa-engineer</td><td><strong>PASS</strong></td></tr>
+  <tr><td>Security gate</td><td>security-engineer</td><td><strong>CONDITIONALLY APPROVED</strong> (§9.7)</td></tr>
+</table>
+<p>Key properties asserted: isolation (editing/copying/deleting plan A leaves plan B byte-identical), base input not mutated by overrides, solver result equals brute-force scan, NaN/Infinity &rarr; 422, rate-limit fail-closed 503, SQLSTATE conflict mapping, migration additive and guarded downgrade.</p>
+
+<h2 id="ops">12. Operations and runbook</h2>
+<h3 id="config">12.1 Configuration (environment variables, all optional)</h3>
+<p>Settings live in <code>tracking-backend/app/core/config.py</code>; pydantic-settings reads environment variables (case-insensitive) or <code>.env</code>. Defaults are suitable for production at single-user scale.</p>
+<table>
+  <tr><th>Variable</th><th>Default</th><th>Effect</th></tr>
+  <tr><td><code>FP_MAX_PLANS</code></td><td>50</td><td>Plans per user (409 "Plan limit reached")</td></tr>
+  <tr><td><code>FP_MAX_ITEMS_PER_PLAN</code></td><td>200</td><td>Assets/liabilities per plan; also the projection guard <code>TOO_MANY_ITEMS</code></td></tr>
+  <tr><td><code>FP_MAX_STREAMS_PER_PLAN</code></td><td>20</td><td>Income streams per plan</td></tr>
+  <tr><td><code>FP_MAX_EXPENSES_PER_PLAN</code></td><td>100</td><td>Future expenses per plan</td></tr>
+  <tr><td><code>FP_MAX_SCENARIOS_PER_PLAN</code></td><td>20</td><td>Scenarios per plan (also the solver save path)</td></tr>
+  <tr><td><code>FP_MAX_TEMPLATES</code></td><td>200</td><td>Library templates per user</td></tr>
+  <tr><td><code>FP_MAX_COMPARE_SCENARIOS</code></td><td>5</td><td><strong>Declared but not enforced</strong>; the limit of 5 is fixed in the request schema (<code>CompareRequest.scenario_ids max_length=5</code>)</td></tr>
+  <tr><td><code>FP_SOLVER_RATE_PER_MIN</code></td><td>30</td><td>Solve requests per user per minute (429)</td></tr>
+  <tr><td><code>FP_COMPARE_RATE_PER_MIN</code></td><td>30</td><td>Compare requests per user per minute (429)</td></tr>
+  <tr><td><code>FP_PROJECTION_RATE_PER_MIN</code></td><td>120</td><td>Projection requests per user per minute (429)</td></tr>
+  <tr><td><code>FP_SOLVER_CONCURRENCY</code></td><td>4</td><td>Concurrent solver runs per process</td></tr>
+  <tr><td><code>FP_SOLVER_TIMEOUT_SECONDS</code></td><td>10.0</td><td>Solver compute budget (then <code>reason="timeout"</code>)</td></tr>
+  <tr><td><code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code></td><td>3.0</td><td>Max wait for a free solver slot (then 503, <code>Retry-After: 5</code>)</td></tr>
+  <tr><td><code>ALLOW_FP_DOWNGRADE_DATA_LOSS</code></td><td>unset</td><td>Migration downgrade only: allow dropping populated <code>fp_*</code> tables</td></tr>
+</table>
+<h3>12.2 Observability</h3>
+<p>structlog events (names): <code>fp projection computed</code> (plan_id, years, items, duration_ms), <code>fp compare computed</code>, <code>fp solve completed</code> (lever, status, iterations, evaluations, duration_ms), <code>fp solver saturated</code> (warning), <code>fp rate limit exceeded</code> (bucket, limit), <code>Redis unavailable during fp rate-limit check</code> (error), CRUD events (<code>fp plan created/copied/deleted</code> ...). Health: existing <code>/api/v1/tracking/health/live</code> and <code>/ready</code>. Alert suggestions: sustained 503 on <code>/solve</code> or rate-limit errors; <code>duration_ms</code> of <code>fp solve completed</code> approaching 10 000.</p>
+<h3 id="failures">12.3 Common failures and recovery</h3>
+<table>
+  <tr><th>Symptom</th><th>Cause</th><th>Resolution</th></tr>
+  <tr><td>422 <code>DOB_REQUIRED</code> on projection/solve; UI banner</td><td>No DOB saved</td><td>User saves DOB on Personal Facts (<code>PUT /profile</code>).</td></tr>
+  <tr><td>422 <code>DOB_IN_FUTURE</code> / <code>DOB_INVALID</code> / <code>HORIZON_INVALID</code></td><td>Bad DOB, or current age &ge; lifespan age</td><td>Correct the DOB or raise the plan lifespan.</td></tr>
+  <tr><td>Warning <code>LINK_BROKEN</code></td><td>The tracking item was deleted</td><td>Cached value is used; delete the row or re-import the tracking set (creates a fresh linked row); unfreeze of a broken link is refused (409).</td></tr>
+  <tr><td>429 on projection/compare/solve, <code>Retry-After: 60</code></td><td>Per-user rate limit</td><td>Wait one minute; raise <code>FP_*_RATE_PER_MIN</code> if legitimate.</td></tr>
+  <tr><td>503 "Rate limiting service temporarily unavailable"</td><td>Redis down (fail-closed)</td><td>Restore Redis; the same dependency also fails authentication closed.</td></tr>
+  <tr><td>503 "The solver is busy - please retry shortly", <code>Retry-After: 5</code></td><td>All <code>FP_SOLVER_CONCURRENCY</code> slots busy for &gt; queue timeout</td><td>Retry; tune <code>FP_SOLVER_CONCURRENCY</code> / <code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code> if persistent.</td></tr>
+  <tr><td>Solve returns <code>unreachable</code> / <code>timeout</code></td><td>Compute budget exhausted</td><td>Retry; reduce items; raise <code>FP_SOLVER_TIMEOUT_SECONDS</code>.</td></tr>
+  <tr><td>409 "Plan was modified elsewhere - reload and retry"</td><td>Stale <code>rowVersion</code></td><td>Reload the plan and re-apply the edit.</td></tr>
+  <tr><td>409 "... limit reached"</td><td>A per-user/per-plan cap</td><td>Delete unused rows or raise the <code>FP_MAX_*</code> variable.</td></tr>
+  <tr><td>404 on a known id</td><td>Wrong user/plan (by design indistinguishable)</td><td>Confirm the id belongs to the signed-in user's plan.</td></tr>
+  <tr><td>500 with a CHECK/ constraint message in logs</td><td>Schema drift between code and DB (migration not applied)</td><td>Run <code>alembic upgrade head</code> in tracking-backend (§12.4); the service does not auto-migrate.</td></tr>
+  <tr><td>Backup per-table replace returns 409 <code>cascade-ack-required</code></td><td>Dependent <code>fp_*</code> rows would be deleted</td><td>Review <code>dependent_tables</code>; re-submit with <code>acknowledge_cascade=true</code> only if intended (restore the dependents from a full backup afterwards).</td></tr>
+</table>
+<p>Escalation: follow the repository's existing support path (Financial Tracker owner &rarr; platform maintainer) &mdash; <!-- TODO: names/contacts for escalation are not defined in the repository; owner to fill in. --></p>
+
+<h3 id="deploy">12.4 Deployment and rollback (Runbook)</h3>
+<p><strong>Version:</strong> 1.0 &nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp; <strong>Owner:</strong> platform maintainer &nbsp; <strong>Estimated duration:</strong> 20&ndash;30 min</p>
+<h4>Preconditions</h4>
+<ul>
+  <li>Docker stack running (<code>postgres</code>, <code>redis</code>, <code>backend</code>, <code>tracking-backend</code>, <code>frontend</code>); access to the compose project directory.</li>
+  <li>Current chain head is <code>c2d3e4f5a6b7</code> (<code>alembic current</code> in <code>tracking-backend</code>).</li>
+  <li>A <strong>fresh pre-deploy dump</strong> exists. Convention: <code>D:\Documents\Pop\AI Agents\db-backups\</code>. The pre-feature dump is <code>investment_db_FULL_20261129_pre-financial-plan.dump</code>; take a new one if it is more than a day old at deploy time.</li>
+</ul>
+<h4>Procedure</h4>
+<ol>
+  <li><strong>Backup</strong> (host): full <code>pg_dump</code> of <code>investment_db</code> into the backup folder using the naming convention <code>investment_db_FULL_YYYYMMDD_&lt;label&gt;.dump</code> (see <a href="../15-deployment/DEPLOYMENT.html">DEPLOYMENT §13</a>).</li>
+  <li><strong>Ensure <code>applications/dashboard/frontend/public</code> exists</strong> before the frontend build (known gotcha: the directory is not present in a fresh checkout and the image build expects it): <code>mkdir applications\dashboard\frontend\public</code> if missing.</li>
+  <li><strong>Rebuild three images</strong>: <code>tracking-backend</code> (module, config), <code>backend</code> (<code>backup.py</code> cascade guard), <code>frontend</code> (UI). Do not restart yet.</li>
+  <li><strong>Apply the migration out-of-band</strong> (the service never auto-migrates): run <code>alembic upgrade head</code> inside the tracking-backend container/working directory (<code>applications/dashboard/tracking-backend</code>). Expected: <code>Running upgrade c2d3e4f5a6b7 -&gt; a1fe2b3c4d5f</code>; <code>alembic current</code> shows <code>a1fe2b3c4d5f (head)</code>. Additive, safe while the old app is running.</li>
+  <li><strong>Roll the services</strong>: start the new <code>tracking-backend</code>, then <code>backend</code>, then <code>frontend</code>.</li>
+  <li><strong>Optional env vars</strong>: add any <code>FP_*</code> overrides (§12.1) to the tracking-backend environment before step 5; none are required.</li>
+</ol>
+<h4>Validation</h4>
+<ul>
+  <li><code>GET /api/v1/tracking/health/ready</code> returns <code>{"status":"ok"}</code>.</li>
+  <li>Authenticated <code>GET /api/v1/tracking/financial-plan/profile</code> returns 200 <code>{"dateOfBirth":null,"currentAge":null}</code>.</li>
+  <li>In the UI, the Financial Plan menu appears; create a DOB and a plan; projection renders.</li>
+  <li><code>GET /api/v1/backup/tables</code> now lists the 8 <code>fp_*</code> tables (owner <code>tracking-backend</code>).</li>
+  <li>OpenAPI (<code>/api/docs</code> of tracking-backend) shows the <code>Financial Plan - ...</code> tags.</li>
+</ul>
+<h4>Rollback</h4>
+<ol>
+  <li><strong>Code only (preferred, no data loss):</strong> redeploy the previous <code>tracking-backend</code>, <code>backend</code> and <code>frontend</code> images. Old code ignores the <code>fp_*</code> tables (purely additive schema), so nothing else is required.</li>
+  <li><strong>Remove the schema (deletes ALL financial-plan data):</strong> only if schema removal is required. From <code>tracking-backend</code>: set <code>ALLOW_FP_DOWNGRADE_DATA_LOSS=true</code> and run <code>alembic downgrade c2d3e4f5a6b7</code>. Without the flag the downgrade refuses if any <code>fp_*</code> table has rows (and logs the counts). Take a backup first.</li>
+  <li><strong>Worst case:</strong> restore the pre-feature dump (<code>investment_db_FULL_20261129_pre-financial-plan.dump</code>) per <a href="../19-backup-restore/RUNBOOK.html">19-backup-restore/RUNBOOK.html</a> / DEPLOYMENT §13 &mdash; this also discards every other change made since the dump.</li>
+</ol>
+<h4>Related resources</h4>
+<p><a href="../15-deployment/DEPLOYMENT.html">DEPLOYMENT.html</a> &middot; <a href="../14-migrations/TECHNICAL.html">Migrations</a> &middot; <a href="../19-backup-restore/RUNBOOK.html">Backup runbook</a> &middot; <a href="../02-infrastructure/API-FINANCIAL-PLAN.html">API</a></p>
+
+<h2 id="deviations">13. Deviations from the Phase-2 design, assumptions and gaps</h2>
+<table>
+  <tr><th>Topic</th><th>Original design</th><th>Implementation (authoritative)</th></tr>
+  <tr><td><code>frequency</code> column</td><td>varchar(12)</td><td>varchar(16)</td></tr>
+  <tr><td>Recurring expense</td><td><code>end_year</code> optional</td><td>CHECK and schema <strong>require</strong> <code>end_year</code> for <code>recurring</code></td></tr>
+  <tr><td>Money serialisation</td><td>numbers (4 dp)</td><td>JSON numbers via <code>float</code> serialiser; <code>Decimal</code> on input</td></tr>
+  <tr><td>Rate-limit buckets</td><td>solve 30, projection 120/compare 120</td><td>projection 120, <strong>compare 30</strong>, solve 30</td></tr>
+  <tr><td>Rate limiter</td><td>INCR + EXPIRE</td><td>Atomic Lua script, TTL re-armed; fail closed 503</td></tr>
+  <tr><td>Solver saturation</td><td>process-wide semaphore of 4</td><td>plus queue timeout &rarr; <strong>503 + Retry-After 5</strong> (<code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code>); DB transaction released before queueing</td></tr>
+  <tr><td><code>ALREADY_RETIRED</code></td><td><code>retirement_age &le; current_age</code></td><td>only when <code>retirement_age &lt; current_age</code></td></tr>
+  <tr><td>Solver save</td><td>409 on name clash</td><td>409 for name/cap (pre-checked); otherwise 200 with <code>savedScenarioId: null</code> + <code>SCENARIO_NOT_SAVED</code></td></tr>
+  <tr><td>Override item references</td><td>400 if not in plan</td><td>foreign or non-existent &rarr; <strong>404</strong>; another plan of the same user &rarr; <strong>400</strong></td></tr>
+  <tr><td>DOB errors</td><td><code>DOB_REQUIRED</code>, <code>DOB_IN_FUTURE</code></td><td>plus <code>DOB_INVALID</code> (before 1900 or age &gt; 110)</td></tr>
+  <tr><td><code>GET /plans/{id}</code></td><td>read</td><td><strong>writes the live-balance cache</strong> (single UPDATE per changed row)</td></tr>
+  <tr><td>Conflict mapping</td><td>409 for integrity errors</td><td>SQLSTATE based: 23505/23503 &rarr; 409; CHECK &rarr; 422</td></tr>
+  <tr><td>Non-finite JSON</td><td>not addressed</td><td>422 via shared handler (previously 500)</td></tr>
+  <tr><td>Caps</td><td>checked in service</td><td>per-plan caps under parent-row lock; per-user caps not lockable (R3)</td></tr>
+  <tr><td>Liability amortisation</td><td>annual</td><td>12 monthly steps within each year</td></tr>
+  <tr><td>Solver probes</td><td>&le; 8 probes</td><td>bisection plus verification (no fixed 8 cap); linear fallback &le; 100</td></tr>
+  <tr><td>Compare cap setting</td><td><code>FP_MAX_COMPARE_SCENARIOS</code> configurable</td><td>setting exists but the schema hard-codes 5</td></tr>
+  <tr><td>Docs set</td><td>FUNCTIONAL, TECHNICAL, DESIGN, RUNBOOK</td><td>DESIGN content merged into TECHNICAL and the ADR; RUNBOOK merged into TECHNICAL §12</td></tr>
+</table>
+<h3>13.1 Documentation gaps</h3>
+<ul>
+  <li><!-- TODO: escalation contacts (PagerDuty/Slack/e-mail) are not recorded anywhere in the repository; owner to provide. --> Escalation contacts are not defined.</li>
+  <li><!-- TODO: dashboards/alert thresholds for fp_* log events do not exist yet; ops to define. --> No dashboards or alerts exist yet for the new log events.</li>
+</ul>
+
+</body>
+</html>

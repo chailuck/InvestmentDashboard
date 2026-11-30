@@ -32,7 +32,7 @@ hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
 <body>
 <h1>Backup &amp; Restore — Technical Design</h1>
 
-<p><strong>Version:</strong> 2.0 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-09-01 &nbsp;·&nbsp;
+<p><strong>Version:</strong> 2.1 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp;·&nbsp;
 <strong>Owner:</strong> Dashboard backend team &nbsp;·&nbsp; <strong>Audience:</strong> backend / platform engineers.</p>
 
 <p>This document describes the in-app database backup and restore feature: the dynamic
@@ -293,6 +293,14 @@ query parameter for the upload endpoint). Default: <code>skip_if_conflict</code>
   "source_created_at": "2026-09-01T02:14:07+00:00"
 }</code></pre>
 
+<h3 id="fp-interaction">5.5 Personal Financial Plan tables (<code>fp_*</code>, ADR-028) &mdash; coverage, <code>replace_all</code> and PII</h3>
+<ul>
+  <li><strong>Automatic coverage.</strong> The eight tables <code>fp_user_profile</code>, <code>fp_expense_template</code>, <code>fp_plan</code>, <code>fp_plan_item_type_rule</code>, <code>fp_plan_item</code>, <code>fp_plan_income_stream</code>, <code>fp_plan_expense</code>, <code>fp_scenario</code> are ordinary public base tables, so dynamic discovery (&sect;3) includes them in every backup with FK-safe ordering (children after <code>fp_plan</code>, <code>ft_tracking_item</code>, <code>ft_item_type</code>, <code>fp_expense_template</code>). No code or list had to change. <code>_owner_service(table)</code> now labels <code>fp_*</code> <strong>and</strong> <code>ft_*</code> as <code>tracking-backend</code> (everything else <code>backend</code>) in the coverage report.</li>
+  <li><strong>Sensitive content.</strong> Backups therefore contain <strong>every user's date of birth (<code>fp_user_profile.date_of_birth</code>, PII)</strong> and all plans, balances, expenses and scenarios in <strong>plaintext</strong>. The data is not encrypted at rest by the application (repository norm; see &sect;15). Encryption at rest exists only if the <strong>host volume / backup folder is encrypted</strong>, which is an operational condition for running with real personal data.</li>
+  <li><strong><code>replace_all</code> behaviour.</strong> Each table <em>present in the backup file</em> is emptied with <code>TRUNCATE TABLE &lt;t&gt; CASCADE</code> in reverse insert order and reloaded in one transaction; tables absent from the file are not named. Because <code>TRUNCATE ... CASCADE</code> also empties every table that references the target by foreign key (whatever the <code>ON DELETE</code> rule), <strong>restoring a file that contains <code>ft_tracking_set</code>, <code>ft_tracking_item</code> or <code>ft_item_type</code> but no <code>fp_*</code> tables &mdash; i.e. any backup taken <em>before</em> this feature &mdash; also empties <code>fp_plan</code> and everything beneath it and <code>fp_plan_item_type_rule</code> (<code>fp_user_profile</code> and <code>fp_expense_template</code> have no such FK and survive).</strong> Restore a pre-feature backup over a live database with plans only when losing them is intended. A backup taken after the feature contains the <code>fp_*</code> rows and restores them.</li>
+  <li><strong>Per-table PSV replace.</strong> Same cascade semantics; guarded by the acknowledgement described in &sect;12.</li>
+</ul>
+
 <h2>6. Concurrency</h2>
 <ul>
   <li><code>create_backup</code> and <code>_do_restore</code> each take
@@ -406,6 +414,8 @@ Import&rdquo; panel in the UI.</p>
   <code>session_replication_role = replica</code> in one transaction; failure &rarr;
   <code>ROLLBACK</code> + <span class="badge red">422</span>
   <code>urn:backup:error:import-failed</code>.</li>
+  <li><strong>Cascade acknowledgement (<code>mode=replace</code>).</strong> <code>TRUNCATE &hellip; CASCADE</code> silently deletes every table that (transitively) references the target through a foreign key, <em>regardless of <code>ON DELETE</code></em>. Before truncating, the endpoint computes the transitive set of dependent tables from the live FK graph (<code>fk_dependents(target, edges)</code> in <code>services/backup/__init__.py</code>, using the same edge list as the topological sort). If that set is non-empty and the request does not carry <code>acknowledge_cascade=true</code>, nothing is written and the endpoint returns <span class="badge red">409</span> <code>urn:backup:error:cascade-ack-required</code> with extension fields <code>mode</code>, <code>dependent_tables</code> (sorted list) and <code>acknowledge_param</code> (<code>"acknowledge_cascade"</code>). Example: replacing <code>ft_tracking_item</code> lists <code>fp_plan_item</code> (and the other tables below it); replacing <code>fp_plan</code> lists its child tables. Tables with no dependents are unaffected. The <code>REPLACE &lt;table&gt;</code> confirmation is checked first; <code>mode=append</code> never needs the flag.</li>
+  <li><strong>UI.</strong> On that 409 the page (<code>settings/backup/page.tsx</code>) keeps the chosen file, shows an <code>alertdialog</code> &ldquo;Destructive cascade &ndash; confirmation required&rdquo; naming the table and listing the dependent tables (&ldquo;for ALL users&rdquo;), and offers <strong>Delete these tables too and import</strong> (re-submits with <code>acknowledge_cascade=true</code>) or <strong>Cancel</strong>. The flag is never sent automatically.</li>
 </ul>
 
 <h2>13. Frontend integration</h2>
@@ -465,6 +475,11 @@ this fixture by hand or the backup/restore tests will not exercise the real shap
       <td>Fast-follow C-2 fixture drift (above).</td>
       <td>Manual mirroring for now.</td>
       <td>CI <code>pg_dump</code> drift check.</td>
+    </tr>
+    <tr>
+      <td><strong>Backups hold every user's date of birth and financial plans in plaintext</strong> (ADR-028 <code>fp_*</code> tables; plus the unencrypted-file risk above).</td>
+      <td>Admin-only download, <code>0o600</code> files, Docker volume. Accepted per repository norm; security gate: conditionally approved.</td>
+      <td>Encrypt the host volume / backup folder; application-level encryption of backups (see first row).</td>
     </tr>
   </tbody>
 </table>

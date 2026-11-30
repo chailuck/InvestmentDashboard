@@ -292,6 +292,7 @@ transaction.</div>
   <tr><td><code>file</code></td><td>multipart body</td><td>PSV file (header row + &ge; 1 data row).</td></tr>
   <tr><td><code>mode</code></td><td>query string</td><td><code>append</code> (default) &rarr; <code>INSERT ... ON CONFLICT DO NOTHING</code>. <code>replace</code> &rarr; <code>TRUNCATE ... CASCADE</code> first.</td></tr>
   <tr><td><code>confirm</code></td><td>query string</td><td>Required <code>== "REPLACE &lt;table&gt;"</code> when <code>mode=replace</code>.</td></tr>
+  <tr><td><code>acknowledge_cascade</code></td><td>query string (bool, default <code>false</code>)</td><td>Required <code>true</code> when <code>mode=replace</code> and other tables depend on the target through a foreign key (transitively). Without it the call is refused with 409 <code>cascade-ack-required</code> and nothing is written.</td></tr>
 </table>
 
 <h4>Response 200</h4>
@@ -300,8 +301,17 @@ transaction.</div>
 <h4>Errors</h4>
 <ul>
   <li><span class="badge del">400</span> <code>schema-version-table</code>, <code>unknown-identifier</code>, <code>confirm-required</code>, <code>invalid-file</code> (fewer than 2 lines).</li>
+  <li><span class="badge del">409</span> <code>cascade-ack-required</code> &mdash; <code>mode=replace</code> would also delete all rows of dependent tables; body carries <code>dependent_tables</code> (sorted) and <code>acknowledge_param: "acknowledge_cascade"</code>. Re-submit with <code>&amp;acknowledge_cascade=true</code> to proceed.</li>
   <li><span class="badge del">422</span> <code>unknown-column</code> (body has <code>columns</code>), <code>import-failed</code> (transaction rolled back).</li>
 </ul>
+<pre><code>// 409 application/problem+json
+{ "type": "urn:backup:error:cascade-ack-required", "title": "Conflict", "status": 409,
+  "detail": "mode=replace on ft_tracking_item would also delete all rows of dependent table(s): fp_plan_item, ... Re-submit with acknowledge_cascade=true to proceed.",
+  "instance": "/api/v1/backup/import-table/ft_tracking_item", "mode": "replace",
+  "dependent_tables": ["fp_plan_item"], "acknowledge_param": "acknowledge_cascade" }
+
+curl -sS -X POST "https://&lt;host&gt;/api/v1/backup/import-table/ft_tracking_item?mode=replace&amp;confirm=REPLACE%20ft_tracking_item&amp;acknowledge_cascade=true" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -F "file=@ft_tracking_item.psv"</code></pre>
 <pre><code>curl -sS -X POST "https://&lt;host&gt;/api/v1/backup/import-table/users?mode=replace&confirm=REPLACE%20users" \
   -H "Authorization: Bearer $ADMIN_TOKEN" -F "file=@users_20260901_021407.psv"</code></pre>
 
@@ -384,6 +394,7 @@ lands in the file, so a restore recomputes an identical digest. It therefore det
   <tr><td>400</td><td><code>urn:backup:error:schema-version-table</code></td><td>PSV export/import targets <code>alembic_version</code> / <code>ft_alembic_version</code></td><td>—</td></tr>
   <tr><td>400</td><td><code>urn:backup:error:unknown-identifier</code></td><td>PSV table name is not in the live catalogue</td><td>—</td></tr>
   <tr><td>404</td><td><code>urn:backup:error:not-found</code></td><td>Stored backup file does not exist</td><td>—</td></tr>
+  <tr><td>409</td><td><code>urn:backup:error:cascade-ack-required</code></td><td>PSV import <code>mode=replace</code> whose <code>TRUNCATE ... CASCADE</code> would also empty dependent tables and <code>acknowledge_cascade=true</code> was not supplied</td><td><code>mode</code>, <code>dependent_tables</code>, <code>acknowledge_param</code></td></tr>
   <tr><td>409</td><td><code>urn:backup:error:target-not-empty</code></td><td>Safe-mode restore and a covered table already holds data — nothing written</td><td><code>conflicting_tables:[{table,row_count}]</code>, <code>mode</code>, <code>legacy_backup?</code></td></tr>
   <tr><td>413</td><td><code>urn:backup:error:too-large</code></td><td>Uploaded backup exceeds <code>BACKUP_MAX_UNCOMPRESSED_BYTES</code> decompressed</td><td><code>limit_bytes</code></td></tr>
   <tr><td>422</td><td><code>urn:backup:error:unknown-column</code></td><td>File / PSV has a column absent from the live schema</td><td><code>errors</code> or <code>columns</code></td></tr>

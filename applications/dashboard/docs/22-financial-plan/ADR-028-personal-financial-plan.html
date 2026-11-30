@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADR-028: Personal Financial Plan module — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 900px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .2rem }
+a { color: #58a6ff }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.5 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.get { background: #1a3a2a; color: #3fb950 } .post { background: #1f3d6b; color: #58a6ff } .put { background: #3a2e0a; color: #d29922 } .del { background: #3a0f0f; color: #f85149 }
+.callout, .obj { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn, .err { border-left: 3px solid #d29922; background: rgba(58,46,10,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.tip, .tip { border-left: 3px solid #3fb950; background: rgba(26,58,42,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>ADR-028: Personal Financial Plan module (fp_*) inside tracking-backend</h1>
+
+<p><strong>Date:</strong> 2026-11-29 (proposed), documented as implemented 2026-12-01 &nbsp;|&nbsp; <strong>Status:</strong> <span class="badge green">Accepted &amp; implemented</span> (branch <code>Financial-plan</code>; migration <code>a1fe2b3c4d5f</code>) &nbsp;|&nbsp; <strong>Deciders:</strong> product owner, solution-architect</p>
+<p><strong>ADR convention in this repository:</strong> there is no central ADR index. ADRs are embedded in the owning feature's design document (e.g. ADR-027 in <a href="../20-item-type-config/DESIGN.html">20-item-type-config/DESIGN.html §H</a> and in <a href="../18-financial-tracker/TECHNICAL.html">18-financial-tracker/TECHNICAL.html §17</a>) or stored as a standalone file in the feature folder (ADR-001 in <code>21-ci-cd-pipeline/</code>). ADR-028 follows the standalone-file pattern here and is summarised in <a href="TECHNICAL.html">TECHNICAL.html</a>. Highest ADR number before this one: ADR-027.</p>
+
+<h2>Context</h2>
+<p>Users want multiple independent retirement/financial plans that read their tracked balances (Financial Tracker, <code>ft_*</code>), use a shared library of future expenses and a date of birth, project yearly cash flows to a lifespan age, and optimise key levers through scenarios and solvers.</p>
+<ul>
+  <li><code>tracking-backend</code> is a bounded context with its own Alembic chain (<code>ft_alembic_version</code>) and <strong>no access to <code>users</code></strong>; it scopes by the opaque JWT <code>sub</code>. The main backend owns <code>users</code>.</li>
+  <li>The Next.js proxy already forwards every <code>api/v1/tracking/*</code> request to <code>tracking-backend</code>.</li>
+  <li>Backup/restore discovers tables dynamically from the PostgreSQL catalogue; money is <code>numeric(19,4)</code>.</li>
+</ul>
+
+<h2>Decision</h2>
+<ol>
+  <li>Implement as a <strong>new module in <code>tracking-backend</code></strong>: tables prefixed <code>fp_</code>, routes under <code>/api/v1/tracking/financial-plan</code>, and a <strong>pure-Python <code>Decimal</code> projection engine</strong> in <code>app/engine</code> (no DB/web/logging/settings imports; boundary enforced by a test).</li>
+  <li>Store the <strong>date of birth in <code>fp_user_profile</code></strong> (opaque <code>user_id</code>), not on <code>users</code>.</li>
+  <li>Plans are <strong>fully independent aggregates</strong>. The user's expense library holds <em>templates</em>; each plan owns <em>snapshot copies</em> (optional <code>source_expense_id</code>, explicit manual re-sync). Copy-plan is a deep copy.</li>
+  <li>Plan items link <strong>live</strong> to the latest tracking balances (read-only, via the existing balance-grid helper) with a per-item <strong>freeze</strong>; asset/liability flag, return rate and include rules live in <code>fp_*</code>; <code>ft_*</code> tables are never altered. <strong>Property is excluded by default</strong> through the <code>counts_as_property</code> capability (ADR-027), not by label.</li>
+  <li>Scenarios are <strong>stored override sets</strong> (JSONB, <code>schemaVersion</code>) applied to an in-memory copy; projections are recomputed on demand and <strong>never stored</strong>.</li>
+  <li>Five <strong>solvers</strong> (retirement age by integer bisection; extra savings, income increase, max sustainable income and required return by real bisection) with explicit bounds, tolerance, iteration caps, a time budget, concurrency cap and a confirmation run.</li>
+  <li>Modelling conventions: annual steps, start-of-year withdrawals, year-end deposits, fixed real retirement target, nominal and real views, THB, no tax, disclaimer on every result view.</li>
+  <li>Operational safeguards: per-user caps, Redis rate limits (fail closed), a guarded migration downgrade, and a backup cascade guard for per-table restore (added during implementation, see below).</li>
+</ol>
+
+<h2>Alternatives considered</h2>
+<table>
+  <tr><th>Alternative</th><th>Pros</th><th>Cons / reason rejected</th></tr>
+  <tr><td>A. New <code>financial-plan-service</code> container</td><td>Strong isolation</td><td>Needs <code>ft_*</code> data over HTTP or a shared-DB anti-pattern; extra deploy unit and latency for a single-user-scale feature.</td></tr>
+  <tr><td>B. DOB column on <code>users</code> via main backend</td><td>One profile place</td><td>Cross-service coupling (HTTP call per projection, or JWT claim change); lock-step releases of two services.</td></tr>
+  <tr><td>C. Plans reference library expenses live (no snapshots)</td><td>No duplication</td><td>Editing the library silently changes every plan &mdash; violates plan independence.</td></tr>
+  <tr><td>D. Persist projection results</td><td>Fast reads, shareable</td><td>Stale versus live balances; invalidation across five tables; extra sensitive data at rest.</td></tr>
+  <tr><td>E. Floats in the engine</td><td>Speed</td><td>Violates the money convention; irreproducible golden tests. (Decimal measured well within budget.)</td></tr>
+  <tr><td>F. Extend <code>ft_tracking_item</code> with asset/liability/return flags</td><td>Fewer tables</td><td>Pollutes a frozen bounded context; plan-specific attributes belong to the plan.</td></tr>
+  <tr><td>G. Monte Carlo / sensitivity now</td><td>Richer risk view</td><td>Deferred: the engine API is pure, so it can be added later without a schema change.</td></tr>
+</table>
+
+<h2>Consequences</h2>
+<ul>
+  <li><strong>+</strong> No new infrastructure; reuses auth, proxy, backup (automatic coverage), CI. Isolation and authz tests are cheap. The engine is pure and 100% covered; scenarios are cheap to compare.</li>
+  <li><strong>+</strong> Additive migration, safe to run against the live database; rollback by redeploying old images (old code ignores <code>fp_*</code>).</li>
+  <li><strong>&minus;</strong> <code>tracking-backend</code> grows a second domain (mitigated by the <code>fp_</code> prefix, package boundaries, and a single resolver module touching <code>ft_*</code>).</li>
+  <li><strong>&minus;</strong> DOB is not editable in <em>My Profile</em>; user-clone does not copy <code>fp_*</code> (same gap as <code>ft_*</code>).</li>
+  <li><strong>&minus;</strong> Live-linked balances make results time-varying; as-of labels are shown everywhere and freezing is available.</li>
+  <li><strong>&minus;</strong> The single blended-rate "required capital" is indicative; the simulation is authoritative.</li>
+  <li><strong>&minus;</strong> Backups (and therefore backup files) contain every user's DOB and plan data in plaintext.</li>
+  <li><strong>Implementation-driven addition:</strong> because per-table <code>TRUNCATE ... CASCADE</code> would silently empty <code>fp_*</code> tables when an <code>ft_*</code> table is replaced, the backup per-table replace now returns <code>409 cascade-ack-required</code> unless <code>acknowledge_cascade=true</code> is supplied (UI shows an explicit warning).</li>
+</ul>
+
+<h2>Risks</h2>
+<table>
+  <tr><th>Risk</th><th>Mitigation</th></tr>
+  <tr><td>Model simplifications read as financial advice</td><td>Non-dismissable disclaimer on every result; assumptions echoed; Monte Carlo listed as later.</td></tr>
+  <tr><td>"Latest balance" semantics drift from the Tracking dashboard</td><td>Reuse <code>get_balance_grid</code> + <code>current_value_by_item</code>; parity tests; as-of slot label shown.</td></tr>
+  <tr><td>Solver monotonicity violated by unusual inputs; solver cost</td><td>Neighbour verification, linear-scan fallback, confirmation run, iteration caps, 10 s budget, thread offload, concurrency cap, rate limit, perf tests.</td></tr>
+  <tr><td>Plans diverge from library snapshots</td><td><code>outOfSync</code> indicator + explicit re-sync.</td></tr>
+  <tr><td>DOB PII and plaintext at rest</td><td>Owner-only, never logged, admin-gated backups; <strong>host-volume encryption required</strong> for real personal data.</td></tr>
+  <tr><td>Write endpoints not rate-limited; per-user plan/template cap race</td><td>Accepted residuals (security gate: conditionally approved); caps bound storage.</td></tr>
+  <tr><td>Error format deviates from the RFC 7807 envelope in CLAUDE.md</td><td>Follows the repo convention <code>{"detail": ...}</code>; structured <code>{"code","message"}</code> only for engine preconditions (same documented gap as existing services).</td></tr>
+  <tr><td>Data loss on rollback of the schema</td><td>Guarded downgrade (<code>ALLOW_FP_DOWNGRADE_DATA_LOSS</code>), pre-deploy dump, code-only rollback preferred.</td></tr>
+</table>
+
+<h2>Traceability</h2>
+<ul>
+  <li>Design/implementation: <a href="TECHNICAL.html">TECHNICAL.html</a> &middot; functional behaviour: <a href="FUNCTIONAL.html">FUNCTIONAL.html</a> &middot; API: <a href="../02-infrastructure/API-FINANCIAL-PLAN.html">API-FINANCIAL-PLAN.html</a> &middot; schema: <a href="../02-infrastructure/DATABASE.html">DATABASE.html</a> &middot; migration: <a href="../14-migrations/TECHNICAL.html">14-migrations</a>.</li>
+  <li>Builds on ADR-027 (<code>counts_as_property</code> capability; configurable item types).</li>
+</ul>
+
+</body>
+</html>

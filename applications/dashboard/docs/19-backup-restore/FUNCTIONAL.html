@@ -32,7 +32,7 @@ hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
 <body>
 <h1>Backup &amp; Restore — Functional Specification</h1>
 
-<p><strong>Version:</strong> 2.0 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-09-01 &nbsp;·&nbsp;
+<p><strong>Version:</strong> 2.1 &nbsp;·&nbsp; <strong>Last updated:</strong> 2026-12-01 &nbsp;·&nbsp;
 <strong>Audience:</strong> administrators (the page is admin-only) &nbsp;·&nbsp;
 <strong>Location in app:</strong> Settings &rarr; Backup (<code>/settings/backup</code>).</p>
 
@@ -178,7 +178,13 @@ environments.</p>
   <li><strong>Import — Append</strong> — adds rows, skipping any that collide with an existing
   key (<code>ON CONFLICT DO NOTHING</code>).</li>
   <li><strong>Import — Replace</strong> — empties the table first, then loads the file. The
-  admin must type <code>REPLACE &lt;table&gt;</code> verbatim to unlock the import button.</li>
+  admin must type <code>REPLACE &lt;table&gt;</code> verbatim to unlock the import button.
+  <strong>If other tables depend on the chosen table through a foreign key</strong> (for example
+  replacing a Financial Tracker table that Financial Plan tables point to), the server refuses
+  with <code>409 cascade-ack-required</code> and the page shows a red
+  &ldquo;Destructive cascade &ndash; confirmation required&rdquo; panel listing every dependent
+  table that will also be emptied, for all users. Nothing is deleted until the admin clicks
+  <strong>Delete these tables too and import</strong>; <strong>Cancel</strong> aborts.</li>
   <li>Unknown column names in the uploaded header are rejected with a clear message; a failed
   import is rolled back entirely.</li>
 </ul>
@@ -190,6 +196,15 @@ A full backup contains <strong>every row of every application table</strong>, in
 files are <strong>not encrypted</strong>. Treat a downloaded <code>.json.gz</code> as a
 credential-bearing secret: store it somewhere access-controlled and delete copies you no
 longer need. See the <a href="RUNBOOK.html">Runbook</a> for handling guidance.
+</div>
+<div class="callout warn">
+<strong>Financial Plan data (ADR-028).</strong> Backups automatically include the eight
+<code>fp_*</code> tables, so a backup file contains <strong>every user's date of birth</strong>
+and complete financial plans (balances, expenses, scenarios) in plaintext. The application does
+not encrypt backups; encryption at rest exists only if the host disk / backup folder is encrypted.
+Restoring with <em>Replace all</em> a backup taken <em>before</em> the Financial Plan feature
+existed also empties the plan tables (they depend on the Financial Tracker tables the backup
+does restore) &mdash; see <a href="TECHNICAL.html#fp-interaction">Technical &sect;5.5</a>.
 </div>
 
 <h2>7. Behaviour summary</h2>

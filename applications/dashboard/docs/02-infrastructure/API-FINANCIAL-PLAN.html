@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>API Spec — Personal Financial Plan — InvestmentDashboard Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0 }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; background: #0d1117; color: #e2e8f0; font-size: 14px; line-height: 1.7; padding: 2rem 2.5rem; max-width: 900px; margin: 0 auto }
+h1 { font-size: 1.6rem; font-weight: 700; color: #f0f6fc; border-bottom: 1px solid #30363d; padding-bottom: .6rem; margin: 0 0 1.5rem }
+h2 { font-size: 1.15rem; font-weight: 600; color: #f0f6fc; margin: 2rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #21262d }
+h3 { font-size: 1rem; font-weight: 600; color: #58a6ff; margin: 1.25rem 0 .4rem }
+h4 { font-size: .88rem; font-weight: 600; color: #8b949e; margin: 1rem 0 .3rem; text-transform: uppercase; letter-spacing: .05em }
+p { color: #c9d1d9; margin-bottom: .7rem }
+ul, ol { color: #c9d1d9; padding-left: 1.5rem; margin-bottom: .7rem }
+li { margin-bottom: .2rem }
+a { color: #58a6ff }
+code { background: #161b22; border: 1px solid #30363d; color: #79c0ff; padding: .1em .4em; border-radius: 4px; font-family: 'Cascadia Code','Fira Code',monospace; font-size: .83em }
+pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow-x: auto; margin: .6rem 0 }
+pre code { background: none; border: none; padding: 0; color: #e2e8f0; font-size: .81em; line-height: 1.5 }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0; font-size: 13px }
+th { background: #161b22; color: #8b949e; font-weight: 600; padding: .45rem .7rem; text-align: left; border: 1px solid #30363d }
+td { padding: .4rem .7rem; border: 1px solid #21262d; color: #c9d1d9; vertical-align: top }
+tr:nth-child(even) td { background: #0d1117 }
+.badge { display: inline-block; padding: .1em .5em; border-radius: 4px; font-size: 11px; font-weight: 600 }
+.blue { background: #1f3d6b; color: #58a6ff } .green { background: #1a3a2a; color: #3fb950 } .yellow { background: #3a2e0a; color: #d29922 } .red { background: #3a0f0f; color: #f85149 }
+.get { background: #1a3a2a; color: #3fb950 } .post { background: #1f3d6b; color: #58a6ff } .put { background: #3a2e0a; color: #d29922 } .del { background: #3a0f0f; color: #f85149 }
+.callout, .obj { border-left: 3px solid #58a6ff; background: rgba(31,61,107,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.warn, .err { border-left: 3px solid #d29922; background: rgba(58,46,10,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+.callout.tip, .tip { border-left: 3px solid #3fb950; background: rgba(26,58,42,.15); padding: .5rem 1rem; border-radius: 0 6px 6px 0; margin: .6rem 0; font-size: 13px; color: #c9d1d9 }
+hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
+</style>
+</head>
+<body>
+<h1>API Spec — Personal Financial Plan</h1>
+
+<div class="obj">
+<strong>Objective:</strong> 42 endpoints of the Personal Financial Plan module (ADR-028), served by <code>tracking-backend</code> under <code>/api/v1/tracking/financial-plan</code>: personal facts (date of birth), the future-expense library, plans with assets/liabilities, type rules, income streams and plan expenses, projection, scenarios, comparison, and solvers. <strong>Version:</strong> 1.0 &middot; <strong>Last updated:</strong> 2026-12-01. Behaviour: <a href="../22-financial-plan/FUNCTIONAL.html">FUNCTIONAL</a>; design: <a href="../22-financial-plan/TECHNICAL.html">TECHNICAL</a>; decision: <a href="../22-financial-plan/ADR-028-personal-financial-plan.html">ADR-028</a>.
+</div>
+
+<div class="tip"><strong>Reaching the API:</strong> from the browser use the Next.js proxy: <code>/api/proxy/api/v1/tracking/financial-plan/...</code>. Direct service base: <code>http://&lt;tracking-backend&gt;:8001/api/v1/tracking/financial-plan</code>. All paths below are relative to that base. The live OpenAPI document of <code>tracking-backend</code> (<code>/api/docs</code>) lists these routes under the tags <em>Financial Plan - Profile / Expense Library / Plans / Assets &amp; Liabilities / Income Streams / Plan Expenses / Projection / Scenarios / Solver</em>.</div>
+
+<h4>Authentication</h4>
+<p>Every endpoint requires <code>Authorization: Bearer &lt;access_token&gt;</code> (token issued by the main backend; any role). Missing/invalid/revoked token &rarr; 401. A token whose <code>sub</code> is not a UUID &rarr; 401 "Invalid authentication subject". There are no admin-only endpoints.</p>
+
+<h4>Conventions</h4>
+<ul>
+  <li><strong>JSON camelCase</strong> field names. Requests reject unknown keys (<code>extra="forbid"</code> &rarr; 422).</li>
+  <li><strong>Money and rates are JSON numbers.</strong> Money is non-negative today's-money THB (max 1e12) with up to 4 decimals; rates are <strong>fractions</strong> (0.035 = 3.5%). Ages in whole years. Dates <code>YYYY-MM-DD</code>.</li>
+  <li><strong>Ownership:</strong> every id is scoped to the caller. Foreign and non-existent ids (path <em>or</em> body) give an identical <code>404</code>.</li>
+  <li><strong>Lists</strong> of plans and templates are paged: <code>limit</code> 1&ndash;200 (default 50), <code>offset</code> &ge; 0, response <code>{items,total,limit,offset}</code>. Other list endpoints return a plain array.</li>
+  <li><strong>Error model:</strong> repo convention <code>{"detail": "message"}</code> (not RFC 7807). Engine/profile precondition failures: HTTP 422 <code>{"detail": {"code": "...", "message": "..."}}</code>. Pydantic validation errors: HTTP 422 <code>{"detail": [ {loc,msg,type,input}, ... ]}</code> (non-finite numbers are rendered as the strings "NaN"/"Infinity").</li>
+  <li><strong>Rate limits (per user, per minute):</strong> <code>projection</code> 120, <code>compare</code> 30, <code>solve</code> 30 &rarr; 429 + <code>Retry-After: 60</code>; Redis down &rarr; 503 (fail closed). Write endpoints are not rate-limited.</li>
+  <li><strong>Caps</strong> (409 when exceeded): 50 plans/user, 200 templates/user; per plan 200 items, 20 income streams, 100 expenses, 20 scenarios.</li>
+</ul>
+
+<h2>Endpoints at a glance</h2>
+<table>
+  <tr><th>Method</th><th>Path</th><th>Purpose</th></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/profile</code></td><td>Get date of birth and current age</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/profile</code></td><td>Set / clear date of birth (idempotent upsert)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/expense-templates</code></td><td>List library templates (paged, <code>q</code> filter)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/expense-templates</code></td><td>Create template (201)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/expense-templates/{templateId}</code></td><td>Get template</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/expense-templates/{templateId}</code></td><td>Replace template (does not change plan snapshots)</td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/expense-templates/{templateId}</code></td><td>Delete template (204)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans</code></td><td>List plans (paged)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans</code></td><td>Create plan (201); seeds type rules</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}</code></td><td>Plan detail (also refreshes the live-balance cache)</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}</code></td><td>Update plan with <code>rowVersion</code></td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/plans/{planId}</code></td><td>Delete plan and children (204)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/copy</code></td><td>Deep-copy plan (201)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/type-rules</code></td><td>Item-type include/exclude rules</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}/type-rules</code></td><td>Bulk upsert rules</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/items</code></td><td>List assets/liabilities with resolved values</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/items</code></td><td>Create manual item (201)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/items/import-tracking-set</code></td><td>Import a Financial Tracker set as assets</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/items/refresh</code></td><td>Refresh live-balance cache</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}/items/{itemId}</code></td><td>Update item (kind, source, link immutable)</td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/plans/{planId}/items/{itemId}</code></td><td>Delete plan item only (204)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/items/{itemId}/freeze</code></td><td>Freeze current live value</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/items/{itemId}/unfreeze</code></td><td>Return to live values</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/income-streams</code></td><td>List streams</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/income-streams</code></td><td>Create stream (201)</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}/income-streams/{streamId}</code></td><td>Update stream</td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/plans/{planId}/income-streams/{streamId}</code></td><td>Delete stream (204)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/expenses</code></td><td>List plan expenses (with <code>outOfSync</code>)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/expenses</code></td><td>Create ad-hoc expense (201)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/expenses/from-template</code></td><td>Snapshot a library template (201)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/expenses/copy-from-plan</code></td><td>Copy expenses from another plan</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}/expenses/{expenseId}</code></td><td>Update expense</td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/plans/{planId}/expenses/{expenseId}</code></td><td>Delete expense (204)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/expenses/{expenseId}/resync</code></td><td>Overwrite snapshot from its template</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/projection</code></td><td>Run projection (read-only; rate limited)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/compare</code></td><td>Compare base and up to 5 scenarios (rate limited)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/scenarios</code></td><td>List scenarios</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/scenarios</code></td><td>Create scenario (201)</td></tr>
+  <tr><td><span class="badge get">GET</span></td><td><code>/plans/{planId}/scenarios/{scenarioId}</code></td><td>Get scenario</td></tr>
+  <tr><td><span class="badge put">PUT</span></td><td><code>/plans/{planId}/scenarios/{scenarioId}</code></td><td>Replace scenario</td></tr>
+  <tr><td><span class="badge del">DELETE</span></td><td><code>/plans/{planId}/scenarios/{scenarioId}</code></td><td>Delete scenario (204)</td></tr>
+  <tr><td><span class="badge post">POST</span></td><td><code>/plans/{planId}/solve</code></td><td>Solve one lever (rate limited)</td></tr>
+</table>
+
+<hr>
+<h2>Profile</h2>
+<h3>GET /profile</h3>
+<p>Always 200; the row is created lazily on PUT.</p>
+<pre><code>curl -H "Authorization: Bearer $TOKEN" $BASE/profile
+// 200
+{ "dateOfBirth": "1985-04-12", "currentAge": 41 }
+// no DOB yet
+{ "dateOfBirth": null, "currentAge": null }</code></pre>
+<h3>PUT /profile</h3>
+<pre><code>curl -X PUT -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+     -d '{"dateOfBirth":"1985-04-12"}' $BASE/profile
+// 200  { "dateOfBirth": "1985-04-12", "currentAge": 41 }
+// {"dateOfBirth": null} clears it
+// 422 {"detail":{"code":"DOB_IN_FUTURE","message":"Date of birth cannot be in the future"}}
+// 422 {"detail":{"code":"DOB_INVALID","message":"Date of birth must be on/after 1900-01-01 and age at most 110"}}</code></pre>
+
+<hr>
+<h2>Expense library (templates)</h2>
+<p><strong>ExpenseInput</strong> (request, also used for PUT; full replace):</p>
+<pre><code>{
+  "name": "Child university",            // 1..255, unique per user
+  "category": "education",               // education|housing|health|travel|family|vehicle|other (default other)
+  "amount": 400000,                      // 0..1e12, today's money, per occurrence
+  "kind": "recurring",                   // one_time | recurring
+  "startYear": 2036,                     // 1900..2200
+  "endYear": 2039,                       // REQUIRED for recurring (>= startYear); must be null for one_time
+  "frequency": "annual",                 // recurring only: monthly|quarterly|annual|every_n_years
+  "intervalYears": null,                 // 2..50, required only for every_n_years
+  "realGrowthRate": 0.02,                // -0.5..0.5 above inflation (default 0)
+  "note": null                           // max 2000
+}</code></pre>
+<p><strong>ExpenseTemplate</strong> (response) = ExpenseInput fields + <code>id</code>, <code>createdAt</code>, <code>updatedAt</code>.</p>
+<h3>GET /expense-templates?limit=&amp;offset=&amp;q=</h3>
+<pre><code>// 200
+{ "items": [ { "id": "6f1c...", "name": "Child university", "category": "education", "amount": 400000, "kind": "recurring",
+               "startYear": 2036, "endYear": 2039, "frequency": "annual", "intervalYears": null, "realGrowthRate": 0.02,
+               "note": null, "createdAt": "2026-12-01T03:00:00Z", "updatedAt": "2026-12-01T03:00:00Z" } ],
+  "total": 1, "limit": 50, "offset": 0 }</code></pre>
+<h3>POST /expense-templates</h3>
+<pre><code>curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d @expense.json $BASE/expense-templates
+// 201 ExpenseTemplate
+// 409 {"detail":"An expense template with this name already exists"} | {"detail":"Expense template limit reached"}
+// 422 {"detail":[{"loc":["body"],"msg":"Value error, endYear is required for a recurring expense", ...}]}</code></pre>
+<h3>GET / PUT / DELETE /expense-templates/{templateId}</h3>
+<p>GET &rarr; 200 ExpenseTemplate; PUT (ExpenseInput) &rarr; 200 (409 duplicate name, 422); DELETE &rarr; 204. Plan snapshots keep their data (their <code>sourceExpenseId</code> becomes null). 404 when not owned.</p>
+
+<hr>
+<h2>Plans</h2>
+<p><strong>PlanInput</strong> (POST body):</p>
+<pre><code>{
+  "name": "Retire at 60", "description": null,                // name 1..255 unique per user; description max 5000
+  "retirementAge": 60, "lifespanAge": 90,                     // 18..100 ; 30..120 ; lifespan MUST be &gt; retirement
+  "inflationRate": 0.03,                                       // -0.05..0.30  (default 0.03)
+  "defaultReturnRate": 0.05,                                   // -0.5..1.0    (default 0.05)
+  "currentLivingExpenseMonthly": 60000,                        // &gt;= 0 (default 0)
+  "retirementExpenseMode": "ratio",                            // ratio | amount
+  "retirementExpenseRatio": 0.70,                              // 0..5 (default 0.70)
+  "retirementExpenseAmountMonthly": null,                      // REQUIRED when mode = amount (else 400)
+  "targetMonthlyIncome": null                                  // optional explicit target, &gt;= 0
+}</code></pre>
+<p><strong>PlanUpdate</strong> (PUT body) = PlanInput + <code>"rowVersion": &lt;int &ge; 1&gt;</code>.</p>
+<p><strong>PlanDetail</strong> (response of POST/GET/PUT/copy):</p>
+<pre><code>{ "id": "...", "name": "Retire at 60", "description": null, "retirementAge": 60, "lifespanAge": 90,
+  "inflationRate": 0.03, "defaultReturnRate": 0.05, "currentLivingExpenseMonthly": 60000,
+  "retirementExpenseMode": "ratio", "retirementExpenseRatio": 0.7, "retirementExpenseAmountMonthly": null,
+  "targetMonthlyIncome": null, "rowVersion": 1, "trackingSetId": null,
+  "effectiveTargetMonthlyIncome": 42000,
+  "counts": { "items": 0, "streams": 0, "expenses": 0, "scenarios": 0 },
+  "typeRules": [ { "itemTypeId": "...", "label": "Property", "included": false } ],
+  "createdAt": "...", "updatedAt": "..." }</code></pre>
+<p><strong>PlanSummary</strong> (list rows): <code>id, name, description, retirementAge, lifespanAge, rowVersion, trackingSetId, createdAt, updatedAt</code>.</p>
+<table>
+  <tr><th>Call</th><th>Success</th><th>Errors</th></tr>
+  <tr><td><code>GET /plans?limit&amp;offset</code></td><td>200 <code>{items:[PlanSummary],total,limit,offset}</code></td><td>422 bad paging</td></tr>
+  <tr><td><code>POST /plans</code></td><td>201 PlanDetail</td><td>400 mode=amount without amount; 409 name exists / "Plan limit reached"; 422 validation (e.g. lifespanAge &le; retirementAge)</td></tr>
+  <tr><td><code>GET /plans/{planId}</code></td><td>200 PlanDetail (side effect: refreshes live cache)</td><td>404</td></tr>
+  <tr><td><code>PUT /plans/{planId}</code></td><td>200 PlanDetail, <code>rowVersion</code> incremented</td><td>400; 404; 409 "Plan was modified elsewhere - reload and retry (stale rowVersion)" or name clash; 422</td></tr>
+  <tr><td><code>DELETE /plans/{planId}</code></td><td>204; cascades to every child</td><td>404</td></tr>
+  <tr><td><code>POST /plans/{planId}/copy</code></td><td>201 PlanDetail of the NEW plan</td><td>404; 409 name exists / limit; 422</td></tr>
+</table>
+<pre><code>// optimistic concurrency
+curl -X PUT ... -d '{ ...PlanInput..., "rowVersion": 1 }' $BASE/plans/$PLAN
+// stale -> 409 {"detail":"Plan was modified elsewhere - reload and retry (stale rowVersion)"}</code></pre>
+<h3>POST /plans/{planId}/copy</h3>
+<pre><code>// body optional; defaults shown
+{ "name": null, "includeScenarios": true }
+// default name: "Retire at 60 (copy)" then "... (copy) 2" ... ; an explicit clashing name -> 409
+// copies: type rules, items (new ids, same tracking links, frozen stays frozen), income streams, expenses
+//         (sourceExpenseId preserved), scenarios (planItemIds remapped). Not idempotent.</code></pre>
+<h3>GET /plans/{planId}/type-rules</h3>
+<pre><code>// 200 - all non-archived item types (missing rule = included)
+[ { "itemTypeId": "...", "label": "Property", "included": false, "slug": "property", "countsAsProperty": true },
+  { "itemTypeId": "...", "label": "Bank account", "included": true, "slug": "bank_account", "countsAsProperty": false } ]</code></pre>
+<h3>PUT /plans/{planId}/type-rules</h3>
+<pre><code>{ "rules": [ { "itemTypeId": "...", "included": true } ] }      // max 100; duplicates: last wins
+// 200 same list as GET ; 404 plan or unknown itemTypeId ("Item type not found")</code></pre>
+
+<hr>
+<h2>Assets and liabilities (plan items)</h2>
+<p><strong>PlanItemInput</strong> (create/update; kind is immutable on update &rarr; 400):</p>
+<pre><code>// asset
+{ "kind": "asset", "name": "SET fund", "amount": 1500000, "returnRate": 0.06,
+  "isLiquid": true, "withdrawalPriority": 10, "itemTypeId": null, "includeOverride": null }
+// liability
+{ "kind": "liability", "name": "Mortgage", "amount": 2400000, "interestRate": 0.045,
+  "monthlyPayment": 18000, "remainingTermMonths": null, "includeOverride": null }</code></pre>
+<p>Rules: assets may not carry <code>interestRate</code>/<code>monthlyPayment</code>/<code>remainingTermMonths</code>; liabilities may not carry <code>returnRate</code> (422). <code>returnRate</code> &minus;0.5..1.0; <code>interestRate</code> 0..1; <code>remainingTermMonths</code> 1..1200; <code>withdrawalPriority</code> 0..32767 (default 100, lower is drawn first). For tracking-linked rows an update never changes <code>amount</code>.</p>
+<p><strong>PlanItem</strong> (response):</p>
+<pre><code>{ "id": "...", "planId": "...", "kind": "asset", "name": "SET fund", "source": "manual",
+  "trackingItemId": null, "itemTypeId": null, "itemType": null,
+  "amount": 1500000, "isFrozen": false, "frozenAsOf": null,
+  "returnRate": 0.06, "interestRate": null, "monthlyPayment": null, "remainingTermMonths": null,
+  "isLiquid": true, "withdrawalPriority": 10, "includeOverride": null, "orderIndex": 0,
+  "effectiveAmount": 1500000, "asOf": null, "valueSource": "manual",   // manual | live | frozen | cache
+  "linkBroken": false, "included": true, "createdAt": "...", "updatedAt": "..." }</code></pre>
+<table>
+  <tr><th>Call</th><th>Success</th><th>Errors</th></tr>
+  <tr><td><code>GET /items</code></td><td>200 array of PlanItem</td><td>404</td></tr>
+  <tr><td><code>POST /items</code></td><td>201 PlanItem</td><td>404 plan / unknown itemTypeId; 409 "Plan item limit reached"; 422</td></tr>
+  <tr><td><code>PUT /items/{itemId}</code></td><td>200 PlanItem</td><td>400 "kind cannot be changed"; 404; 422</td></tr>
+  <tr><td><code>DELETE /items/{itemId}</code></td><td>204 (plan row only; the tracking item is never touched)</td><td>404</td></tr>
+  <tr><td><code>POST /items/{itemId}/freeze</code></td><td>200 PlanItem (<code>isFrozen=true</code>; idempotent)</td><td>400 "Only tracking-linked items can be frozen"; 409 "No live or cached value is available to freeze"</td></tr>
+  <tr><td><code>POST /items/{itemId}/unfreeze</code></td><td>200 PlanItem (<code>isFrozen=false</code>)</td><td>400 manual item; 409 "The link to the tracking item is broken; cannot return to live values"</td></tr>
+  <tr><td><code>POST /items/refresh</code></td><td>200 <code>{"updated": n}</code> (idempotent)</td><td>404</td></tr>
+</table>
+<h3>POST /plans/{planId}/items/import-tracking-set</h3>
+<pre><code>{ "trackingSetId": "...", "mode": "live", "skipExisting": true }     // mode: live | frozen
+// 200
+{ "created": 7, "skipped": 2, "items": [ PlanItem, ... ] }
+// 404 "Tracking set not found" (foreign or unknown) ; 409 "Plan item limit reached" (all-or-nothing)
+// 409 "A tracking item from this set is already linked in this plan" (only when skipExisting=false)</code></pre>
+<p>Creates one <em>asset</em> per tracking item that has a populated balance (no-data items are skipped). Exclusive tracking items get <code>includeOverride=false</code>; items of types with the <code>counts_as_property</code> capability are imported illiquid. Sets <code>plan.trackingSetId</code>.</p>
+
+<hr>
+<h2>Income streams</h2>
+<pre><code>// IncomeStreamInput
+{ "name": "Salary", "amountMonthly": 80000, "startAge": null,       // 0..120, null = from now
+  "endMode": "retirement",                                            // retirement | age | lifespan
+  "endAge": null,                                                      // required (and &gt; startAge) only for endMode=age
+  "realGrowthRate": 0.01 }                                             // -0.5..0.5
+// IncomeStream (response) = input + id, planId, orderIndex, createdAt, updatedAt</code></pre>
+<p><code>GET</code> 200 array; <code>POST</code> 201 (409 "Income stream limit reached"); <code>PUT /{streamId}</code> 200; <code>DELETE /{streamId}</code> 204; 404 when plan/stream not owned; 422 on validation (e.g. "endAge is required when endMode is 'age'").</p>
+
+<hr>
+<h2>Plan expenses</h2>
+<p><strong>PlanExpenseInput</strong> = ExpenseInput + <code>"enabled": true</code>. <strong>PlanExpense</strong> (response) = ExpenseTemplate fields + <code>planId, sourceExpenseId, enabled, syncedAt, outOfSync</code>.</p>
+<table>
+  <tr><th>Call</th><th>Body</th><th>Success</th><th>Errors</th></tr>
+  <tr><td><code>GET /expenses</code></td><td>-</td><td>200 array (<code>outOfSync</code> true when the template changed after <code>syncedAt</code>)</td><td>404</td></tr>
+  <tr><td><code>POST /expenses</code></td><td>PlanExpenseInput</td><td>201 (ad hoc, no source)</td><td>409 "Plan expense limit reached"; 422</td></tr>
+  <tr><td><code>POST /expenses/from-template</code></td><td><code>{"templateId":"..."}</code></td><td>201 snapshot with <code>sourceExpenseId</code></td><td>404 template not owned; 409 "This template is already snapshotted in this plan (planExpenseId=...)"; 409 cap</td></tr>
+  <tr><td><code>POST /expenses/copy-from-plan</code></td><td><code>{"sourcePlanId":"...","expenseIds":["..."]}</code> (omit <code>expenseIds</code> = all; max 100)</td><td>200 <code>{"created":n,"skipped":n}</code> (duplicates by source template skipped)</td><td>400 source = target; 404 either plan or any expense id not owned; 409 cap</td></tr>
+  <tr><td><code>PUT /expenses/{expenseId}</code></td><td>PlanExpenseInput</td><td>200</td><td>404; 422</td></tr>
+  <tr><td><code>DELETE /expenses/{expenseId}</code></td><td>-</td><td>204</td><td>404</td></tr>
+  <tr><td><code>POST /expenses/{expenseId}/resync</code></td><td><code>{"confirm": true}</code> (false &rarr; 422)</td><td>200 overwritten from the template</td><td>400 "This expense has no source template to re-sync from"; 404 "Source template (it no longer exists) not found"</td></tr>
+</table>
+
+<hr>
+<h2>Projection</h2>
+<h3>POST /plans/{planId}/projection[?detail=items]</h3>
+<p>Read-only (POST because the body may carry overrides). Rate limited (120/min). Body optional.</p>
+<pre><code>// ProjectionRequest - all optional; overrides and scenarioId are mutually exclusive (both -> 400)
+{ "overrides": { "schemaVersion": 1, "retirementAge": 57 },     // inline what-if (see Scenarios for the model)
+  "scenarioId": null,                                             // or run a saved scenario
+  "asOfDate": "2026-12-01" }                                      // default today (Asia/Bangkok)
+
+// 200 ProjectionResult
+{ "planId": "...", "scenarioId": null, "asOfDate": "2026-12-01",
+  "currentAge": 41, "retirementAge": 60, "lifespanAge": 90, "inflationRate": 0.03,
+  "summary": {
+    "meetsTarget": false, "depletionAge": 84,
+    "effectiveTargetMonthlyIncomeToday": 42000,
+    "requiredCapital":       { "nominal": 31200000, "real": 17830000 },
+    "projectedAtRetirement": { "nominal": 29800000, "real": 17030000 },
+    "fundedRatio": 0.955128,
+    "shortfall": { "nominal": 1400000, "real": 800000 }, "surplus": { "nominal": 0, "real": 0 },
+    "endingBalance": { "nominal": 0, "real": 0 },
+    "blendedReturnRate": 0.0523, "netWorthNow": 6500000,
+    "unmetNeedTotal": { "nominal": 2100000, "real": 900000 } },
+  "years": [ { "year": 2026, "age": 41, "phase": "accumulation",
+      "incomeNominal": 960000, "livingExpenseNominal": 720000, "futureExpenseNominal": 0, "liabilityPaymentNominal": 216000,
+      "netCashFlowNominal": 24000, "withdrawalNominal": 0, "unmetNeedNominal": 0,
+      "assetsEndNominal": 6825000, "liabilitiesEndNominal": 2184000, "netWorthEndNominal": 4641000,
+      "deflator": 1.03, "assetsEndReal": 6626213.6, "netWorthEndReal": 4505825.24 } ],
+  "warnings": [ { "code": "LINK_BROKEN", "planItemId": "..." } ],
+  "inputsEcho": { "includedItems": 9, "excludedItems": 1,
+                  "asOfByItem": [ { "planItemId": "...", "asOf": "2026-Q3", "valueSource": "live" } ] } }</code></pre>
+<p>With <code>?detail=items</code> each year additionally contains <code>savingsPoolEndNominal</code> and <code>byItem: [{planItemId, endNominal}]</code> (assets only). <code>years</code> has at most 100 rows. Real = nominal / <code>deflator</code>. Warning codes: <code>ALREADY_RETIRED</code> (only if retirement age &lt; current age), <code>NO_ASSETS</code>, <code>LIABILITY_GROWING</code>, <code>LINK_BROKEN</code>, <code>NO_TRACKING_DATA</code>, <code>SCENARIO_ITEM_MISSING</code>. (Numbers above are illustrative.)</p>
+<pre><code>// errors
+404 {"detail":"Plan not found"}
+400 {"detail":"Provide either overrides or scenarioId, not both"}
+422 {"detail":{"code":"DOB_REQUIRED","message":"Date of birth is required to run a projection"}}
+422 {"detail":{"code":"DOB_IN_FUTURE","message":"Date of birth is after the as-of date"}}
+422 {"detail":{"code":"HORIZON_INVALID","message":"Current age is at or beyond the plan lifespan age"}}
+422 {"detail":{"code":"TOO_MANY_ITEMS","message":"The plan has more items than the projection supports"}}
+429 {"detail":"Too many requests - please retry shortly"}   // Retry-After: 60
+503 {"detail":"Rate limiting service temporarily unavailable"}</code></pre>
+<h3>POST /plans/{planId}/compare</h3>
+<p>Rate limited (30/min). Resolves balances once; every run shares the as-of date.</p>
+<pre><code>{ "includeBase": true, "scenarioIds": ["...", "..."], "asOfDate": null }     // 0..5 distinct ids
+// 200
+{ "asOfDate": "2026-12-01",
+  "runs": [ { "label": "Base", "scenarioId": null, "summary": { ...SummaryOut... },
+              "years": [ { "year": 2026, "age": 41, "assetsEndReal": 6626213.6, "assetsEndNominal": 6825000, "netWorthEndReal": 4505825.24 } ] },
+            { "label": "Retire at 57", "scenarioId": "...", "summary": {...}, "years": [...] } ],
+  "deltas": [ { "scenarioId": "...", "vsBase": { "retirementAge": 57, "depletionAgeDelta": -3, "fundedRatioDelta": -0.12,
+               "shortfallRealDelta": 450000, "requiredCapitalRealDelta": 900000, "endingBalanceRealDelta": -200000 } } ] }
+// 404 plan or any scenario not in this plan/user ; 422 more than 5 ids / duplicates ; 429 ; 503</code></pre>
+<p><code>includeBase=false</code> omits the Base run from <code>runs</code> (deltas are still relative to base). <code>depletionAgeDelta</code> and <code>fundedRatioDelta</code> are null when either side lacks the value.</p>
+
+<hr>
+<h2>Scenarios</h2>
+<h3>Overrides schema (schemaVersion 1)</h3>
+<pre><code>{ "schemaVersion": 1,
+  "retirementAge": 57,                                              // 18..119, must be &lt; plan lifespanAge (400)
+  "cashFlow": { "extraMonthlySavings": 15000,                      // &gt;= 0
+                "incomeIncreaseMonthly": 5000,                     // &gt;= 0   } mutually exclusive (400)
+                "incomeIncreasePercent": 0.05,                     // 0..1     }
+                "livingExpenseReductionPercent": 0.10,             // 0..0.9
+                "debtPaydownLumpSum": [ { "planItemId": "...", "amount": 500000 } ],   // liability items
+                "extraMonthlyDebtPayment": [ { "planItemId": "...", "amount": 3000 } ] },
+  "retirementIncome": { "targetMonthlyIncome": 35000,              // &gt;= 0    } mutually exclusive (400)
+                        "targetReductionPercent": 0.10 },          // 0..1     }
+  "investmentReturn": { "returnShift": 0.01,                       // -0.10..0.25
+                        "defaultReturnRate": 0.055,                // -0.5..1.0
+                        "itemReturns": [ { "planItemId": "...", "returnRate": 0.07 } ] } }   // asset items</code></pre>
+<p>All keys optional; unknown keys, lists &gt; 50 entries, JSON &gt; 16 KB, and unknown <code>schemaVersion</code> &rarr; 422. <code>planItemId</code>: nonexistent or another user's &rarr; <strong>404</strong>; an item of this user's <em>other</em> plan &rarr; <strong>400</strong>; wrong kind &rarr; 400.</p>
+<p><strong>ScenarioInput</strong> = <code>{ "name": "...", "description": null, "overrides": { ... } }</code>. <strong>Scenario</strong> (response) = <code>id, planId, name, description, overrides, hasMissingItemRefs, createdAt, updatedAt</code>.</p>
+<table>
+  <tr><th>Call</th><th>Success</th><th>Errors</th></tr>
+  <tr><td><code>GET /scenarios</code></td><td>200 array (ordered by creation)</td><td>404</td></tr>
+  <tr><td><code>POST /scenarios</code></td><td>201 Scenario</td><td>400 business rules; 404; 409 duplicate name / "Scenario limit reached"; 422 schema</td></tr>
+  <tr><td><code>GET /scenarios/{scenarioId}</code></td><td>200</td><td>404</td></tr>
+  <tr><td><code>PUT /scenarios/{scenarioId}</code></td><td>200 (full replace)</td><td>400; 404; 409 name clash; 422</td></tr>
+  <tr><td><code>DELETE /scenarios/{scenarioId}</code></td><td>204</td><td>404</td></tr>
+</table>
+
+<hr>
+<h2>Solver</h2>
+<h3>POST /plans/{planId}/solve</h3>
+<p>Rate limited (30/min). Never changes the plan; with <code>saveAsScenario</code> it also creates a scenario.</p>
+<pre><code>// SolveRequest
+{ "lever": "retirement_age",             // retirement_age | extra_monthly_savings | income_increase | max_sustainable_income | required_return
+  "baseScenarioId": null,                 // solve on top of this scenario's overrides
+  "params": { "asOfDate": null },
+  "saveAsScenario": { "name": "Earliest retirement" } }   // optional
+
+// 200 SolveResult
+{ "lever": "retirement_age", "status": "solved",     // solved | already_met | unreachable
+  "value": 57, "unit": "age",                        // age | thb_per_month | rate
+  "baselineValue": 60, "iterations": 6, "evaluations": 9, "tolerance": 0,
+  "reason": null,                                    // null | obligations_exceed_assets | cap_reached | not_converged | timeout
+  "targetReduction": null,                           // max_sustainable_income only (target - value)
+  "confirmedSummary": { ...SummaryOut..., "meetsTarget": true },
+  "closest": null,                                   // unreachable: {"value": 99, "unmetNeedReal": 1234567}
+  "warnings": [],                                    // RETURN_IMPLAUSIBLE | SCENARIO_NOT_SAVED | SCENARIO_ITEM_MISSING
+  "savedScenarioId": "..." }                         // null when not requested or not saved</code></pre>
+<table>
+  <tr><th>Status</th><th>Code / body</th><th>Meaning</th></tr>
+  <tr><td>200</td><td><code>status: already_met</code></td><td>The plan already works (value = lower bound, e.g. savings 0).</td></tr>
+  <tr><td>200</td><td><code>status: unreachable</code></td><td>No feasible value within the search bounds, or <code>reason: timeout</code> (best value so far may be returned).</td></tr>
+  <tr><td>200</td><td><code>warnings: [{"code":"SCENARIO_NOT_SAVED"}]</code>, <code>savedScenarioId: null</code></td><td>Solution found but cannot be stored as a scenario because the merged overrides fall outside the schema range.</td></tr>
+  <tr><td>400</td><td>"Cannot save: the base scenario uses incomeIncreasePercent (exclusive with a monthly amount)"</td><td>Only when <code>saveAsScenario</code> is supplied with lever <code>income_increase</code> and a base scenario that uses <code>incomeIncreasePercent</code>; checked before solving.</td></tr>
+  <tr><td>404</td><td>Plan / <code>baseScenarioId</code> not found</td><td></td></tr>
+  <tr><td>409</td><td>"A scenario with this name already exists in this plan" / "Scenario limit reached"</td><td>Checked before solving.</td></tr>
+  <tr><td>422</td><td>Engine codes (<code>DOB_REQUIRED</code>, ...) or schema errors (unknown lever)</td><td></td></tr>
+  <tr><td>429</td><td><code>Retry-After: 60</code></td><td>Per-user solve limit.</td></tr>
+  <tr><td>503</td><td>"The solver is busy - please retry shortly", <code>Retry-After: 5</code></td><td>No solver slot within <code>FP_SOLVER_QUEUE_TIMEOUT_SECONDS</code> (default 3 s).</td></tr>
+  <tr><td>503</td><td>"Rate limiting service temporarily unavailable"</td><td>Redis down (fail closed).</td></tr>
+</table>
+
+<hr>
+<h2>Error catalogue</h2>
+<table>
+  <tr><th>HTTP</th><th>Shape</th><th>When</th><th>Resolution</th></tr>
+  <tr><td>400</td><td><code>{"detail": "..."}</code></td><td>Cross-field business rule: mode=amount without amount; kind change; freeze/unfreeze on a manual item; <code>overrides</code> + <code>scenarioId</code> together; mutually-exclusive override pairs; override item of another plan or wrong kind; retirementAge &ge; lifespanAge; copy-from-plan source = target; resync without a source</td><td>Fix the request.</td></tr>
+  <tr><td>401</td><td><code>{"detail": "..."}</code></td><td>No/invalid/expired/revoked token; invalid subject</td><td>Log in again.</td></tr>
+  <tr><td>404</td><td><code>{"detail": "&lt;Thing&gt; not found"}</code></td><td>Unknown <em>or not owned</em> id (path or body) &mdash; deliberately indistinguishable</td><td>Check ids belong to the caller.</td></tr>
+  <tr><td>409</td><td><code>{"detail": "..."}</code></td><td>Unique violation (23505) e.g. duplicate name; FK violation (23503); cap reached; stale <code>rowVersion</code>; template already snapshotted; tracking item already linked; freeze without value; unfreeze with broken link; solver save preconditions</td><td>Reload / rename / delete unused rows.</td></tr>
+  <tr><td>422</td><td><code>{"detail":[{loc,msg,type,input}]}</code></td><td>Schema validation (ranges, enums, unknown keys, NaN/Infinity as strings); also CHECK violations not caught earlier: <code>{"detail":"The data violates a database constraint"}</code></td><td>Fix the request.</td></tr>
+  <tr><td>422</td><td><code>{"detail":{"code","message"}}</code></td><td><code>DOB_REQUIRED</code>, <code>DOB_IN_FUTURE</code>, <code>DOB_INVALID</code>, <code>HORIZON_INVALID</code>, <code>TOO_MANY_ITEMS</code></td><td>Set/repair DOB (Personal Facts) or the plan ages.</td></tr>
+  <tr><td>429</td><td><code>{"detail":"Too many requests - please retry shortly"}</code> + <code>Retry-After: 60</code></td><td>projection &gt; 120/min, compare &gt; 30/min, solve &gt; 30/min</td><td>Wait.</td></tr>
+  <tr><td>503</td><td><code>{"detail":"Rate limiting service temporarily unavailable"}</code></td><td>Redis unreachable during rate-limit check</td><td>Restore Redis.</td></tr>
+  <tr><td>503</td><td><code>{"detail":"The solver is busy - please retry shortly"}</code> + <code>Retry-After: 5</code></td><td>Solver saturated</td><td>Retry after 5 s.</td></tr>
+</table>
+<div class="err">Engine precondition errors in the 422 object form are the only structured errors; all others follow the repository's plain <code>{"detail": ...}</code> convention (a documented deviation from the RFC 7807 envelope in CLAUDE.md, shared with the other services).</div>
+
+</body>
+</html>

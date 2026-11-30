@@ -165,3 +165,44 @@ CREATE TABLE ft_bond (
 );
 
 CREATE INDEX ix_ft_bond_tracking_item_id ON ft_bond (tracking_item_id);
+
+-- Financial-Plan (fp_*) subset, hand-authored from
+-- tracking-backend alembic a1fe2b3c4d5f. Only the columns needed to exercise
+-- FK cascade (fp_plan -> ft_tracking_set SET NULL), JSONB and DATE round trips.
+
+CREATE TABLE fp_user_profile (
+    user_id uuid NOT NULL,
+    date_of_birth date,
+    created_at timestamptz DEFAULT now() NOT NULL,
+    updated_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_fp_user_profile PRIMARY KEY (user_id)
+);
+
+CREATE TABLE fp_plan (
+    id uuid DEFAULT uuid_generate_v4() NOT NULL,
+    user_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    retirement_age smallint NOT NULL,
+    lifespan_age smallint NOT NULL,
+    inflation_rate numeric(9,6) DEFAULT 0.030000 NOT NULL,
+    tracking_set_id uuid,
+    row_version integer DEFAULT 1 NOT NULL,
+    created_at timestamptz DEFAULT now() NOT NULL,
+    updated_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_fp_plan PRIMARY KEY (id),
+    CONSTRAINT fk_fp_plan_tracking_set_id FOREIGN KEY (tracking_set_id)
+        REFERENCES ft_tracking_set (id) ON DELETE SET NULL
+);
+
+CREATE TABLE fp_scenario (
+    id uuid DEFAULT uuid_generate_v4() NOT NULL,
+    user_id uuid NOT NULL,
+    plan_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    overrides jsonb DEFAULT '{}'::jsonb NOT NULL,
+    created_at timestamptz DEFAULT now() NOT NULL,
+    updated_at timestamptz DEFAULT now() NOT NULL,
+    CONSTRAINT pk_fp_scenario PRIMARY KEY (id),
+    CONSTRAINT fk_fp_scenario_plan_id FOREIGN KEY (plan_id)
+        REFERENCES fp_plan (id) ON DELETE CASCADE
+);

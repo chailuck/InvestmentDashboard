@@ -230,6 +230,56 @@ hr { border: none; border-top: 1px solid #30363d; margin: 1.5rem 0 }
   </tbody>
 </table>
 
+<h3>Financial Plan (tracking-backend, ADR-028)</h3>
+<p>Served by <code>tracking-backend</code> through the proxy path <code>/api/proxy/api/v1/tracking/financial-plan/...</code>. Owner-scoped (foreign ids return 404); money/rates are JSON numbers; errors use <code>{"detail": ...}</code> (engine preconditions: <code>{"detail": {"code","message"}}</code>). Full contract: <a href="API-FINANCIAL-PLAN.html">API-FINANCIAL-PLAN.html</a>.</p>
+<table>
+  <thead><tr><th>Method</th><th>Path</th><th>Auth</th><th>Description</th></tr></thead>
+  <tbody>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/profile</code></td><td>Bearer</td><td>Get date of birth and current age</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/profile</code></td><td>Bearer</td><td>Set / clear date of birth</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/expense-templates</code></td><td>Bearer</td><td>List future-expense library (paged)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/expense-templates</code></td><td>Bearer</td><td>Create template (201)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/expense-templates/{templateId}</code></td><td>Bearer</td><td>Get template</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/expense-templates/{templateId}</code></td><td>Bearer</td><td>Replace template</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/expense-templates/{templateId}</code></td><td>Bearer</td><td>Delete template (204)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans</code></td><td>Bearer</td><td>List plans (paged)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans</code></td><td>Bearer</td><td>Create plan (201)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}</code></td><td>Bearer</td><td>Plan detail (refreshes live-balance cache)</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}</code></td><td>Bearer</td><td>Update plan (rowVersion; 409 if stale)</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}</code></td><td>Bearer</td><td>Delete plan and children (204)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/copy</code></td><td>Bearer</td><td>Deep-copy plan (201)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/type-rules</code></td><td>Bearer</td><td>Item-type include rules</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/type-rules</code></td><td>Bearer</td><td>Bulk upsert item-type rules</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items</code></td><td>Bearer</td><td>List assets/liabilities</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items</code></td><td>Bearer</td><td>Create manual item (201)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/import-tracking-set</code></td><td>Bearer</td><td>Import a Financial Tracker set</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/refresh</code></td><td>Bearer</td><td>Refresh live-balance cache</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}</code></td><td>Bearer</td><td>Update item</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}</code></td><td>Bearer</td><td>Delete item (204)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}/freeze</code></td><td>Bearer</td><td>Freeze live value</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/items/{itemId}/unfreeze</code></td><td>Bearer</td><td>Return to live value</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/income-streams</code></td><td>Bearer</td><td>List income streams</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/income-streams</code></td><td>Bearer</td><td>Create income stream (201)</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/income-streams/{streamId}</code></td><td>Bearer</td><td>Update income stream</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/income-streams/{streamId}</code></td><td>Bearer</td><td>Delete income stream (204)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses</code></td><td>Bearer</td><td>List plan expenses</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses</code></td><td>Bearer</td><td>Create plan expense (201)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses/from-template</code></td><td>Bearer</td><td>Snapshot a library template (201)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses/copy-from-plan</code></td><td>Bearer</td><td>Copy expenses from another plan</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}</code></td><td>Bearer</td><td>Update plan expense</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}</code></td><td>Bearer</td><td>Delete plan expense (204)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/expenses/{expenseId}/resync</code></td><td>Bearer</td><td>Re-sync snapshot from template</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/projection</code></td><td>Bearer</td><td>Run projection (read-only; 120/min)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/compare</code></td><td>Bearer</td><td>Compare base + up to 5 scenarios (30/min)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/scenarios</code></td><td>Bearer</td><td>List scenarios</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/scenarios</code></td><td>Bearer</td><td>Create scenario (201)</td></tr>
+    <tr><td>GET</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}</code></td><td>Bearer</td><td>Get scenario</td></tr>
+    <tr><td>PUT</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}</code></td><td>Bearer</td><td>Replace scenario</td></tr>
+    <tr><td>DELETE</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/scenarios/{scenarioId}</code></td><td>Bearer</td><td>Delete scenario (204)</td></tr>
+    <tr><td>POST</td><td><code>/api/v1/tracking/financial-plan/plans/{planId}/solve</code></td><td>Bearer</td><td>Solve one lever (30/min)</td></tr>
+  </tbody>
+</table>
+
 <h3>Documentation</h3>
 <table>
   <thead><tr><th>Method</th><th>Path</th><th>Description</th></tr></thead>
